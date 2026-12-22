@@ -17,15 +17,17 @@ public partial class MainWindow : Window
     readonly Dictionary<ushort, byte> _seen = [];
     readonly (Feature Feature, TextBlock Lock, FrameworkElement Panel)[] _features;
     readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
-    IteKeyboard? _keyboard;
+    readonly Lighting _lighting;
     CancellationTokenSource? _recording;
     bool _sampling, _readingRegisters, _checking;
 
-    public MainWindow(Controller controller)
+    public MainWindow(Controller controller, Lighting lighting)
     {
         InitializeComponent();
-        _controller = controller;
-        Build.Text = $"Build {typeof(MainWindow).Assembly.GetName().Version?.Build}";
+        // At 150% scaling, a 1080p screen is only 720 units tall.
+        (Width, Height) = (Math.Min(Width, SystemParameters.WorkArea.Width), Math.Min(Height, SystemParameters.WorkArea.Height));
+        (_controller, _lighting) = (controller, lighting);
+        Build.Text = $"Build {Updater.CurrentBuild}";
         _features =
         [
             (Feature.Mode, ModeLock, ModePanel), (Feature.Boost, BoostLock, BoostPanel), (Feature.Power, PowerLock, PowerPanel),
@@ -34,14 +36,14 @@ public partial class MainWindow : Window
         ];
         Profiles.ItemsSource = DisplayProfile.All;
         Profiles.SelectedIndex = 0;
-        UsbEffect.ItemsSource = IteKeyboard.Effects.Select(e => e.Name);
-        UsbEffect.SelectedIndex = 0;
+        SetUpLighting();
+        SetUpUpdates();
         FakeButton.Visibility = controller.IsDemo ? Visibility.Visible : Visibility.Collapsed;
         ModelNow.Text = $"Model: {controller.ProjectName ?? "not recognised"} (0x{controller.ProjectId:X2}), board {controller.Board}";
         ShowCurves(FanCurve.Default, FanCurve.Default);
         StartupBox.IsEnabled = false;
         Closing += (_, e) => { e.Cancel = true; Hide(); };
-        Loaded += async (_, _) => { await RefreshLocks(); await RefreshControls(); await RefreshGpu(); await RefreshStartup(); };
+        Loaded += async (_, _) => { await RefreshLocks(); await RefreshControls(); await RefreshGpu(); await RefreshStartup(); await LookForKeyboard(); };
         // Reads the hardware only while the window is open, to save battery.
         IsVisibleChanged += async (_, _) =>
         {
@@ -159,7 +161,7 @@ public partial class MainWindow : Window
         var on = false;
         await Try(null, () => on = StartWithWindows.IsOn);
         StartupBox.IsChecked = on;
-        StartupBox.IsEnabled = on || !_controller.IsDemo;
+        StartupBox.IsEnabled = on || !_controller.IsDemo && StartWithWindows.IsInstalledCopy;
     }
 
     async void SetStartup(object sender, RoutedEventArgs e)
@@ -215,23 +217,11 @@ public partial class MainWindow : Window
             : gpu == curves.Cpu ? "Loaded. The file has no usable GPU curve, so both fans follow the CPU one." : "Loaded. Nothing changes until you press Apply curves.";
     }
 
-    void SetLightbar(object sender, RoutedEventArgs e)
-    {
-        const int max = 36; // The lower of the limits Linux uses; some models allow more.
-        byte r = LightbarColor.Scale(0, max), g = LightbarColor.Scale(1, max), b = LightbarColor.Scale(2, max);
-        Change("Lightbar colour changed.", () => _controller.Apply(Feature.Lightbar, w =>
-        {
-            w.Set(Reg.LightbarRed, r); w.Set(Reg.LightbarGreen, g); w.Set(Reg.LightbarBlue, b);
-            w.Set(Reg.LightbarControl, 0, 0x84);
-        }));
-    }
-
-    void SetLightbarMode(object sender, RoutedEventArgs e) { var v = TagOf(sender); Change("Lightbar changed.", () => _controller.Apply(Feature.Lightbar, w => w.Set(Reg.LightbarControl, v, 0x84))); }
-
     void SetKeyboard(object sender, RoutedEventArgs e)
     {
         // The controller treats all-zero as "restore the default colour", so the darkest colour is 1,1,1.
-        byte r = KeyboardColor.Scale(0, 50), g = KeyboardColor.Scale(1, 50), b = KeyboardColor.Scale(2, 50);
+        byte Level(int shift) => (byte)((KeyboardColor.Color >> shift & 0xFF) * 50 / 255);
+        byte r = Level(16), g = Level(8), b = Level(0);
         if ((r | g | b) == 0) r = g = b = 1;
         var level = (byte)((int)KeyboardBrightness.Value << 5 | 0x10);
         Change("Keyboard changed.", () => _controller.Apply(Feature.Keyboard, w =>
@@ -241,24 +231,6 @@ public partial class MainWindow : Window
             w.Set(Reg.KeyboardStatus, level, 0xF2, readBack: false);
         }));
     }
-
-    async void FindKeyboard(object sender, RoutedEventArgs e)
-    {
-        _keyboard?.Dispose();
-        _keyboard = null;
-        await Try(null, () => _keyboard = IteKeyboard.Find());
-        UsbPanel.IsEnabled = _keyboard is not null;
-        UsbInfo.Text = _keyboard is null ? "No supported per-key RGB keyboard was found." : $"Found an ITE keyboard, firmware {_keyboard.Firmware}.";
-    }
-
-    void Usb(string done, Action<IteKeyboard> work) => Change(done, () =>
-    {
-        if (_controller.VendorProcess is { } name) throw new InvalidOperationException($"The original Control Center is running ({name}). Close it first.");
-        work(_keyboard!);
-    });
-    void UsbSetColor(object sender, RoutedEventArgs e) { byte r = UsbColor.Scale(0, 255), g = UsbColor.Scale(1, 255), b = UsbColor.Scale(2, 255); var level = (int)UsbBrightness.Value; Usb("Keyboard colour changed.", k => k.SetColor(r, g, b, level)); }
-    void UsbPlay(object sender, RoutedEventArgs e) { var effect = IteKeyboard.Effects[UsbEffect.SelectedIndex]; var level = (int)UsbBrightness.Value; Usb($"Playing {effect.Name}.", k => k.SetEffect(effect.Code, level, 5)); }
-    void UsbOff(object sender, RoutedEventArgs e) => Usb("Keyboard lighting is off.", k => k.TurnOff());
 
     void SetDisplay(object sender, RoutedEventArgs e) { var p = (DisplayProfile)Profiles.SelectedItem; Change($"{p.Name} colours are on.", p.Apply); }
     void ResetDisplay(object sender, RoutedEventArgs e) => Change("Colours are back to normal.", DisplayProfile.Reset);
@@ -283,7 +255,7 @@ public partial class MainWindow : Window
         await Try($"Report saved to {dialog.FileName}", () => File.WriteAllText(dialog.FileName, Diagnostics.Report(_controller, history, changes)));
     }
 
-    void Restore(object sender, RoutedEventArgs e) => Change("Original values restored.", _controller.RestoreOriginals);
+    void Restore(object sender, RoutedEventArgs e) => Change("Original values restored.", () => { _controller.RestoreOriginals(); _lighting.ForgetLightbar(); });
 
     async void AutoCheck(object sender, RoutedEventArgs e)
     {

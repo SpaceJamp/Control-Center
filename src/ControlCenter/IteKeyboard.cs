@@ -9,12 +9,20 @@ public sealed class IteKeyboard : IDisposable
 {
     const ushort Vendor = 0x048D, Revision = 0x0003;
     static readonly ushort[] Products = [0x6004, 0x6006, 0x600B, 0xCE00];
-    const int Rows = 6, Columns = 21, FeatureLength = 9;
-    public const int MaxBrightness = 50;
+    public const int Rows = 6, Columns = 21;
+    const int FeatureLength = 9;
 
-    /// <summary>Effect codes the vendor's constants and the open-source ite8291r3 driver agree on.</summary>
-    public static readonly (string Name, byte Code)[] Effects =
-        [("Breathing", 2), ("Wave", 3), ("Reactive", 4), ("Rainbow", 5), ("Ripple", 6), ("Marquee", 9), ("Raindrop", 10), ("Aurora", 14), ("Spark", 17)];
+    /// <summary>Which settings an effect takes. The codes come from the vendor's constants and the open-source ite8291r3 driver, which agree.</summary>
+    public sealed record Effect(string Name, byte Code, bool Speed = true, bool Color = true, bool Direction = false, bool Reactive = false);
+    public static readonly Effect[] Effects =
+    [
+        new("Breathing", 2), new("Wave", 3, Color: false, Direction: true), new("Random keys", 4), new("React to typing", 4, Reactive: true),
+        new("Rainbow", 5, Speed: false, Color: false), new("Ripple", 6), new("Ripple from typing", 6, Reactive: true), new("Marquee", 9, Color: false),
+        new("Raindrop", 10), new("Aurora", 14), new("Fireworks", 17),
+    ];
+    /// <summary>In the order of the keyboard's own palette, from 1.</summary>
+    public static readonly string[] EffectColors = ["Red", "Orange", "Yellow", "Green", "Blue", "Teal", "Purple", "All colours"];
+    public static readonly string[] Directions = ["Right", "Left", "Up", "Down"];
 
     readonly SafeFileHandle _handle;
     readonly int _outputLength;
@@ -30,11 +38,17 @@ public sealed class IteKeyboard : IDisposable
     }
 
     /// <summary>Null when there is no supported keyboard.</summary>
-    public static IteKeyboard? Find()
+    public static IteKeyboard? Find() => Paths().Select(Open).FirstOrDefault(k => k is not null);
+
+    /// <summary>USB IDs of ITE lighting devices, supported or not. Nothing is opened.</summary>
+    public static string[] Seen() => [.. Paths().Select(p => p.ToLowerInvariant()).Where(p => p.Contains($"vid_{Vendor:x4}&pid_"))
+        .Select(p => $"{Vendor:X4}:{p.Substring(p.IndexOf("&pid_") + 5, 4).ToUpperInvariant()}").Distinct()];
+
+    static IEnumerable<string> Paths()
     {
         HidD_GetHidGuid(out var guid);
         var devices = SetupDiGetClassDevsW(ref guid, 0, 0, 0x12); // present device interfaces
-        if (devices == -1) return null;
+        if (devices == -1) yield break;
         try
         {
             var item = new InterfaceData { Size = Marshal.SizeOf<InterfaceData>() };
@@ -43,15 +57,15 @@ public sealed class IteKeyboard : IDisposable
                 SetupDiGetDeviceInterfaceDetailW(devices, ref item, 0, 0, out var size, 0);
                 if (size <= 0) continue;
                 var detail = Marshal.AllocHGlobal(size);
+                string? path = null;
                 try
                 {
                     Marshal.WriteInt32(detail, 8); // cbSize of the 64-bit SP_DEVICE_INTERFACE_DETAIL_DATA_W
-                    if (!SetupDiGetDeviceInterfaceDetailW(devices, ref item, detail, size, out _, 0)) continue;
-                    if (Open(Marshal.PtrToStringUni(detail + 4)!) is { } keyboard) return keyboard;
+                    if (SetupDiGetDeviceInterfaceDetailW(devices, ref item, detail, size, out _, 0)) path = Marshal.PtrToStringUni(detail + 4);
                 }
                 finally { Marshal.FreeHGlobal(detail); }
+                if (path is not null) yield return path;
             }
-            return null;
         }
         finally { SetupDiDestroyDeviceInfoList(devices); }
     }
@@ -75,26 +89,40 @@ public sealed class IteKeyboard : IDisposable
         return null;
     }
 
-    public void SetEffect(byte code, int brightness, int speed) =>
-        Send(0x08, 0x02, code, (byte)Math.Clamp(speed, 1, 10), Level(brightness), 8 /* random colours */);
-
-    public void SetColor(byte red, byte green, byte blue, int brightness)
+    public void Set(KeyboardLight light)
     {
-        Send(0x08, 0x02, 0x33, 0, Level(brightness));
-        // A row is a report ID, one unused byte, then all blue, all green and all red values.
-        var row = new byte[_outputLength];
-        Array.Fill(row, blue, 2, Columns);
-        Array.Fill(row, green, 2 + Columns, Columns);
-        Array.Fill(row, red, 2 + 2 * Columns, Columns);
+        Send(Command(light));
+        if (light.Mode is not (KeyboardLight.OneColor or KeyboardLight.Paint)) return;
         for (byte i = 0; i < Rows; i++)
         {
             Send(0x16, 0, i);
-            if (!WriteFile(_handle, row, row.Length, out _, 0)) throw new Win32Exception();
+            if (!WriteFile(_handle, Row(light, i, _outputLength), _outputLength, out _, 0)) throw new Win32Exception();
         }
     }
 
-    public void TurnOff() => Send(0x08, 0x01);
-    static byte Level(int brightness) => (byte)Math.Clamp(brightness, 0, MaxBrightness);
+    public static byte[] Command(KeyboardLight light)
+    {
+        var level = (byte)(Math.Clamp(light.Brightness, 0, 100) / 2); // The hardware's range is 0 to 50.
+        if (light.Mode == KeyboardLight.Off) return [0x08, 0x01];
+        if (light.Mode is KeyboardLight.OneColor or KeyboardLight.Paint) return [0x08, 0x02, 0x33, 0, level];
+        var effect = Effects.FirstOrDefault(e => e.Name == light.Mode) ?? throw new InvalidOperationException($"Unknown keyboard effect \"{light.Mode}\".");
+        return [0x08, 0x02, effect.Code,
+            (byte)(effect.Speed ? 10 - Math.Clamp(light.Speed, 1, 10) : 0), // The hardware counts down: 0 is fastest.
+            level, (byte)(effect.Color ? Math.Clamp(light.EffectColor, 1, 8) : 0),
+            (byte)(effect.Direction ? Math.Clamp(light.Direction, 1, 4) : effect.Reactive ? 1 : 0)];
+    }
+
+    /// <summary>A report ID, one unused byte, then all blue, all green and all red values.</summary>
+    public static byte[] Row(KeyboardLight light, int row, int length)
+    {
+        var data = new byte[length];
+        for (var i = 0; i < Columns; i++)
+        {
+            var color = light.Mode == KeyboardLight.Paint ? light.Keys?.ElementAtOrDefault(row * Columns + i) ?? 0 : light.Color;
+            (data[2 + i], data[2 + Columns + i], data[2 + 2 * Columns + i]) = ((byte)color, (byte)(color >> 8), (byte)(color >> 16));
+        }
+        return data;
+    }
 
     void Send(params ReadOnlySpan<byte> command)
     {

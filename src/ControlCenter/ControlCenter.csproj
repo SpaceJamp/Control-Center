@@ -8,9 +8,12 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>icon.ico</ApplicationIcon>
     <!-- package.ps1 raises this number for every packaged build. -->
     <BuildNumber>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\..\build-number.txt').Trim())</BuildNumber>
     <Version>0.1.$(BuildNumber)</Version>
+    <!-- Otherwise a user's environment variable could load code into this administrator app. -->
+    <StartupHookSupport>false</StartupHookSupport>
     <NoWarn>$(NoWarn);WPF0001</NoWarn>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Portable)' == 'true'">
@@ -19,6 +22,7 @@
     <AppHostRelativeDotNet>dotnet</AppHostRelativeDotNet>
   </PropertyGroup>
   <ItemGroup>
+    <Resource Include="icon.ico" />
     <!-- WinForms is only used for the tray icon; its global usings clash with WPF. -->
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />

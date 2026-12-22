@@ -83,6 +83,9 @@ public static class Diagnostics
         var vendor = c.VendorProcess;
         Add(vendor is null ? Result.Ok : Result.Warning, "Original Control Center", vendor is null ? "Not running." : $"Running ({vendor}). Writes are blocked until it's closed; recording still works.");
 
+        var lights = IteKeyboard.Seen();
+        Add(Result.Info, "USB lighting devices", lights.Length == 0 ? "None found." : string.Join(", ", lights));
+
         var timer = Stopwatch.StartNew();
         for (var i = 0; i < 20; i++) c.Read(Reg.ProjectId);
         var ms = timer.Elapsed.TotalMilliseconds / 20;

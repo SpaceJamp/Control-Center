@@ -11,30 +11,14 @@ public static class StartWithWindows
     const string TaskName = "ControlCenterNative", Exe = "ControlCenter.exe";
 
     // The task runs as administrator, so its files must be where only administrators can change them.
-    static readonly string InstallFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Control Center Native");
+    public static readonly string InstallFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Control Center Native");
 
-    /// <summary>True when this is the copy that starts with Windows.</summary>
     public static bool IsInstalledCopy => Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory).Equals(InstallFolder, StringComparison.OrdinalIgnoreCase);
     public static bool IsOn => Schtasks("/Query", "/TN", TaskName).Code == 0;
 
     public static void TurnOn()
     {
-        var source = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
-        if (!File.Exists(Path.Combine(source, Exe))) throw new InvalidOperationException($"{Exe} wasn't found next to the app.");
-        Directory.CreateDirectory(InstallFolder);
-        if (!IsInstalledCopy)
-        {
-            // Only this app's own files, in case it was unpacked among others.
-            var files = Directory.GetFiles(source, "ControlCenter.*").AsEnumerable();
-            var runtime = Path.Combine(source, "dotnet");
-            if (Directory.Exists(runtime)) files = files.Concat(Directory.GetFiles(runtime, "*", SearchOption.AllDirectories));
-            foreach (var file in files)
-            {
-                var target = Path.Combine(InstallFolder, Path.GetRelativePath(source, file));
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.Copy(file, target, overwrite: true);
-            }
-        }
+        if (!IsInstalledCopy) throw new InvalidOperationException("Install the app first. Only the installed copy can start with Windows.");
         var definition = Path.Combine(InstallFolder, "startup-task.xml");
         File.WriteAllText(definition, TaskXml(WindowsIdentity.GetCurrent().Name, Path.Combine(InstallFolder, Exe)), System.Text.Encoding.Unicode);
         var (code, error) = Schtasks("/Create", "/F", "/TN", TaskName, "/XML", definition);

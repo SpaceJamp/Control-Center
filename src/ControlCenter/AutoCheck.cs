@@ -93,10 +93,11 @@ public sealed partial class Controller
     void TryCurve(Writer w, CancellationToken stop)
     {
         var start = Sample.Read(this);
-        if (start.CpuTemp >= 75 || start.GpuTemp >= 75) throw new InvalidOperationException("The laptop is too warm to tell. Let it cool, then check again.");
-        // Far enough from the current speed to see a difference, and never slow.
-        var target = Math.Abs(start.Fan1Percent - 50) < 12 ? 70 : 50;
-        List<FanPoint> curve = [new() { Temperature = 0, Percent = target }, new() { Temperature = 80, Percent = 80 }, new() { Temperature = 88, Percent = 100 }];
+        if (start.CpuTemp >= 86 || start.GpuTemp >= 86) throw new InvalidOperationException("The laptop is too hot to tell. Let it cool, then check again.");
+        // Far enough from the current speed to see a difference, and never slow. A warm laptop only gets faster fans than it has now.
+        var warm = start.CpuTemp >= 72 || start.GpuTemp >= 72;
+        var target = warm ? (start.Fan1Percent >= 73 ? 100 : 85) : Math.Abs(start.Fan1Percent - 50) < 12 ? 70 : 50;
+        List<FanPoint> curve = [new() { Temperature = 0, Percent = target }, new() { Temperature = 80, Percent = Math.Max(target, 80) }, new() { Temperature = 88, Percent = 100 }];
         WriteCurves(w, FanCurve.ToTable(curve), FanCurve.ToTable(curve));
         var direction = Math.Sign(target - start.Fan1Percent);
         WaitFor(s => Math.Abs(s.Fan1Percent - target) <= 4 && Math.Abs(s.Fan2Percent - target) <= 4 && (s.Fan1Rpm - start.Fan1Rpm) * direction > 150,

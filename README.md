@@ -2,27 +2,32 @@
 
 A native Windows control center for Uniwill-based laptops such as XMG: temperatures, fans, performance modes, battery limits, lighting, hybrid/dGPU switching and diagnostics.
 
-Its readings have been checked on one laptop (Eluktronics MECH-15 G3). Changing settings has not been tested on real hardware yet. Every hardware control stays locked until you confirm it on yours.
+Tried on one laptop so far (Eluktronics MECH-15 G3): its readings, performance mode, fan boost, power limits, charging and lightbar registers. Every hardware control stays locked until you confirm it on yours.
 
 ## On the laptop
 
-1. Keep the original Control Center installed. It provides the driver, and you need it to confirm each control.
-2. Unzip `ControlCenter.zip` anywhere and run `ControlCenter.exe`. Windows may warn that it isn't signed.
+1. Keep the original Control Center installed, because it provides the driver, but close it before changing settings here. This app tells you while it is still running.
+2. Download `ControlCenter-Setup.exe` from [Releases](https://github.com/SpaceJamp/Control-Center/releases/latest) and run it. Windows may warn that the publisher is unknown.
 3. Check that the Dashboard readings look right. An orange "Demo mode" bar means the driver wasn't found.
-4. Open **Diagnostics > Health**, press **Run checks**, then **Save report**.
-5. Close the original app, then press **Check automatically** in **Diagnostics > Confirm controls**. It changes each control for a moment and puts the old value back. Then press **Save report**. **Record instead** only watches while you make the changes in the original app.
-6. For hybrid/dGPU, switch once in the original app or the BIOS, then press **Check again** on the Performance page.
-7. To change settings from this app, stop the original one first. This app tells you while it is still running.
+4. Press **Check automatically** in **Diagnostics > Confirm controls**. It changes each control for a moment and puts the old value back. **Record instead** only watches while you make the changes in the original app.
+5. For hybrid/dGPU, switch once in the original app or the BIOS, then press **Check again** on the Performance page.
 
-The first run on a laptop copies the app to `C:\Program Files\Control Center Native` and starts it with Windows, in the tray. You can turn that off on the Dashboard.
+The installed app starts with Windows, in the tray. You can turn that off on the Dashboard. Remove it from Windows Settings > Apps; your saved settings stay in `%LOCALAPPDATA%\ControlCenterNative`.
+
+## Updates
+
+The app looks for a new build when it starts and once a day, and asks before installing it. The only thing it contacts is GitHub.
+
+Each build is signed with a key that stays on the developer's PC. Before running an installer, the app checks that the signature is valid, the build is newer, and the file is exactly the one that was signed. It downloads to a folder that only administrators can change.
 
 ## Build
 
 ```powershell
 dotnet run --project tests
 powershell -ExecutionPolicy Bypass -File package.ps1
+powershell -ExecutionPolicy Bypass -File publish.ps1
 ```
 
-`package.ps1` raises the build number, shown at the bottom left of the app and in reports, and writes `dist\ControlCenter.zip`. Run `ControlCenter.exe --demo` to try the app without a laptop.
+`package.ps1` raises the build number, shown at the bottom left of the app and in reports, then builds and signs `dist\ControlCenter-Setup.exe`. `publish.ps1` puts that build on GitHub Releases once the source is committed and pushed. Run `ControlCenter.exe --demo` to try the app without a laptop.
 
 GPL-3.0. Not affiliated with Uniwill or XMG.

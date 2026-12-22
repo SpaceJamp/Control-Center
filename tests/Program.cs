@@ -1,6 +1,8 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using ControlCenter;
 
-// Run with: dotnet run --project tests [path to the vendor's UserFanTables folder]
+// Run with: dotnet run --project tests [path to the vendor's UserFanTables folder] [path to dist]
 var failed = 0;
 void Test(string name, Action body)
 {
@@ -178,6 +180,77 @@ Test("the automatic check confirms every control and puts everything back", () =
     True(Feature.All.All(f => c.WhyLocked(f) is null), "something stayed locked");
     foreach (var (address, value) in before) True(ec.Read(address) == value, $"0x{address:X3} is {ec.Read(address):X2}, was {value:X2}");
     True(!c.HasOriginals, "left saved values behind");
+});
+Test("the fan curve check works on a warm laptop, using only faster fans", () =>
+{
+    foreach (var (temperature, original) in new[] { (74, 108), (82, 124) })
+    {
+        var ec = new SimulatedEc { FixedTemperature = temperature }; var c = Make(ec); c.CheckPauseMs = 0;
+        True(ec.Read(Reg.Fan1Duty) == original, "unexpected start");
+        c.AutoCheck(_ => { });
+        True(c.WhyLocked(Feature.Curve) is null, $"not confirmed at {temperature} °C");
+    }
+});
+Test("lighting is remembered, and damaged settings don't stop the app", () =>
+{
+    var folder = Path.Combine(root, "lights");
+    var c = Unlocked(new(), folder); var l = new Lighting(c);
+    var keys = new int[IteKeyboard.Rows * IteKeyboard.Columns]; keys[0] = 0x123456;
+    l.Set(new KeyboardLight(KeyboardLight.Paint, Keys: keys)); l.Set(new LightbarLight(LightbarLight.OneColor, 0xFF8000, 50)); l.SaveLook("Night");
+    True(c.Read(Reg.LightbarRed) == 18 && c.Read(Reg.LightbarGreen) == 9 && c.Read(Reg.LightbarBlue) == 0, "wrong lightbar colour");
+    l.Set(new LightbarLight(LightbarLight.Off));
+    True((c.Read(Reg.LightbarControl) & 0x84) == 4, "lightbar still on");
+    var ec = new SimulatedEc(); var again = new Lighting(Unlocked(ec, folder));
+    again.Reapply(); True((ec.Read(Reg.LightbarControl) & 0x84) == 4, "not put back after a restart");
+    again.UseLook("Night"); True(ec.Read(Reg.LightbarRed) == 18 && again.Current.Keyboard!.Keys![0] == 0x123456, "the saved look came back wrong");
+    again.ForgetLightbar(); True(new Lighting(Make(new(), folder)).Current.Lightbar is null, "still remembered");
+    File.WriteAllText(Path.Combine(folder, "lighting-demo.json"), "{oops");
+    True(new Lighting(Make(new(), folder)).Current.Keyboard is null, "used damaged settings");
+});
+Test("keyboard commands follow the ITE protocol", () =>
+{
+    void Same(byte[] actual, params byte[] expected) => True(actual.SequenceEqual(expected), Convert.ToHexString(actual));
+    Same(IteKeyboard.Command(new("Off")), 8, 1);
+    Same(IteKeyboard.Command(new("One colour", Brightness: 100)), 8, 2, 0x33, 0, 50);
+    Same(IteKeyboard.Command(new("Wave", Speed: 10, Direction: 2)), 8, 2, 3, 0, 25, 0, 2); // 0 is the fastest speed.
+    Same(IteKeyboard.Command(new("React to typing", Speed: 1, EffectColor: 5)), 8, 2, 4, 9, 25, 5, 1);
+    True(IteKeyboard.Effects.All(e => IteKeyboard.Command(new(e.Name)) is [8, 2, _, <= 10, <= 50, <= 8, <= 4]), "an effect is out of range");
+    var keys = new int[126]; keys[21] = 0x112233; // Row 1, first column.
+    var row = IteKeyboard.Row(new("Paint keys", Keys: keys), 1, 65);
+    True(row[2] == 0x33 && row[23] == 0x22 && row[44] == 0x11 && row.Sum(b => b) == 0x66, "a key landed in the wrong place");
+});
+Test("colours convert both ways", () =>
+{
+    True(ColorPicker.Parse("#ff8000") == 0xFF8000 && ColorPicker.Parse("12345") is null && ColorPicker.Parse("+12345") is null, "bad hex");
+    True(ColorPicker.FromHue(0, 1) == 0xFF0000 && ColorPicker.FromHue(120, 1) == 0x00FF00 && ColorPicker.FromHue(240, 1) == 0x0000FF && ColorPicker.FromHue(77, 0) == 0xFFFFFF, "bad hue");
+});
+Test("only signed, newer and unchanged updates are accepted", () =>
+{
+    using var key = new ECDsaCng(256); using var stranger = new ECDsaCng(256);
+    var trusted = key.Key.Export(CngKeyBlobFormat.EccPublicBlob);
+    byte[] setup = [1, 2, 3, 4];
+    Update Sign(ECDsa signer, Update u) => u with { Signature = Convert.ToBase64String(signer.SignData(Updater.SignedText(u), HashAlgorithmName.SHA256)) };
+    var good = Sign(key, new(10, setup.Length, Convert.ToHexString(SHA256.HashData(setup)), ""));
+    Update? Read(Update u, int current = 9) => Updater.Read(JsonSerializer.Serialize(u), current, trusted);
+
+    True(Read(good) == good, "refused a good update");
+    True(Read(good, 10) is null && Read(good, 11) is null, "offered an old build");
+    Throws(() => Read(Sign(stranger, good)), "isn't signed");
+    Throws(() => Read(good with { Build = 99 }), "isn't signed"); // An old installer relabelled as new.
+    Throws(() => Read(good with { Sha256 = new string('0', 64) }), "isn't signed");
+    Throws(() => Read(good with { Size = 5 }), "isn't signed");
+    Throws(() => Read(good with { Signature = "" }), "isn't signed");
+    Throws(() => Read(good with { Signature = "not base64!" }), "isn't signed");
+    foreach (var junk in new[] { "", "null", "{}", "[]", "<html>" }) Throws(() => Updater.Read(junk, 9, trusted), "isn't signed");
+    Throws(() => Updater.Read(JsonSerializer.Serialize(good), 9, Updater.PublicKey), "isn't signed");
+    True(Updater.Matches(new MemoryStream(setup), good), "refused the right file");
+    True(!Updater.Matches(new MemoryStream([1, 2, 3, 5]), good) && !Updater.Matches(new MemoryStream([1, 2, 3, 4, 5]), good), "accepted a changed file");
+});
+if (args.Length > 1) Test("the packaged installer is signed with the key the app trusts", () =>
+{
+    var update = Updater.Read(File.ReadAllText(Path.Combine(args[1], Updater.ManifestName)), 0, Updater.PublicKey)!;
+    using var file = File.OpenRead(Path.Combine(args[1], Updater.SetupName));
+    True(Updater.Matches(file, update), "the file doesn't match");
 });
 Test("the automatic check doesn't confirm what doesn't work", () =>
 {

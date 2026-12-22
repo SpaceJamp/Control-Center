@@ -21,6 +21,8 @@ public sealed class Chart : FrameworkElement
 
     public void Show(IReadOnlyList<double[]> points) { _points = points; InvalidateVisual(); }
 
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi) { base.OnDpiChanged(oldDpi, newDpi); InvalidateVisual(); }
+
     protected override void OnRender(DrawingContext dc)
     {
         const double left = 48, top = 24;
