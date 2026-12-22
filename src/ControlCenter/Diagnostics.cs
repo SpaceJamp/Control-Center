@@ -71,6 +71,14 @@ public sealed record Check(Result Result, string Name, string Detail);
 
 public static class Diagnostics
 {
+    static string DescribeFans(Controller c)
+    {
+        if (!c.CurveActive || c.SavedFans is not { } fans) return "Automatic";
+        static string Curve(List<FanPoint> points) => string.Join(", ", points.Select(p => $"{p.Temperature} °C {p.Percent}%"));
+        var (learned, on) = c.Learned;
+        return $"{(on ? $"Learning auto, aiming for {learned!.Target} °C, {learned.Changes} changes so far" : "Your custom curves")}. Gap {fans.Gap} °C. CPU fan: {Curve(fans.Cpu)}. GPU fan: {Curve(fans.Gpu)}.";
+    }
+
     const int FaultSamples = 5;
 
     public static List<Check> Run(Controller c, IReadOnlyList<Sample> history)
@@ -118,6 +126,7 @@ public static class Diagnostics
         }
 
         byte vendorLow = c.Read(Reg.Fan2RpmLowVendor), linuxLow = c.Read(Reg.Fan2RpmLowLinux);
+        Add(Result.Info, "Fan control", DescribeFans(c));
         Add(Result.Info, "Fan 2 speed address", $"The vendor uses 0x46B (now {vendorLow}); Linux uses 0x46D (now {linuxLow}). This app uses 0x46D.");
 
         byte s1 = c.Read(Reg.Support1), s2 = c.Read(Reg.Support2), s6 = c.Read(Reg.Support6);

@@ -78,7 +78,7 @@ Test("originals survive a restart and are restored exactly", () =>
     var c = Unlocked(ec, folder);
     c.Apply(Feature.ChargeProfile, w => w.Set(Reg.ChargeProfile, 0x20, 0x30));
     True(ec.Read(Reg.ChargeProfile) == 0x6F, "touched bits outside the mask");
-    c.ApplyFanCurves(FanCurve.Default, FanCurve.Default);
+    c.ApplyFanCurves(FanProfile.Presets["Balanced"]);
     c.SetPowerLimits(20, 30);
     var restarted = Make(ec, folder);
     True(restarted.HasOriginals, "originals were lost");
@@ -128,17 +128,125 @@ Test("fan tables have no gaps and end at full speed", () =>
         True(t[32] >= 1, "wrote a duty of 0");
     }
 });
+Test("built-in fan profiles are safe, and a gap only delays slowing down", () =>
+{
+    foreach (var (name, profile) in FanProfile.Presets)
+    {
+        True(profile.Problem is null, $"{name}: {profile.Problem}");
+        byte[] plain = FanCurve.ToTable(profile.Cpu), gap = FanCurve.ToTable(profile.Cpu, FanProfile.MaxGap);
+        for (var i = 0; i < 16; i++)
+        {
+            True(gap[i] == plain[i] && gap[32 + i] == plain[32 + i], "the gap changed when the fan speeds up");
+            True(gap[16 + i] <= plain[16 + i] && (i == 0 || gap[16 + i] > gap[15 + i]), $"bad step-down at zone {i}");
+        }
+    }
+    True(new FanProfile(FanCurve.Default, FanCurve.Default, 11).Problem is not null, "accepted a gap of 11");
+    var steep = FanCurve.ToTable([.. Enumerable.Range(0, 12).Select(i => new FanPoint { Temperature = i, Percent = 60 })], FanProfile.MaxGap);
+    for (var i = 1; i < 16; i++) True(steep[16 + i] > steep[15 + i], "step-down temperatures out of order");
+});
+Test("dragging a fan point always leaves an ordered curve", () =>
+{
+    var random = new Random(1); var curve = FanCurve.Default;
+    for (var n = 0; n < 5000; n++)
+    {
+        curve = random.Next(4) == 0 ? FanCurve.Add(curve, random.Next(-5, 110), random.Next(101)) ?? curve : FanCurve.Move(curve, random.Next(curve.Count), random.Next(-20, 130), random.Next(-20, 130));
+        if (curve.Count == FanCurve.MaxPoints && random.Next(3) == 0) curve.RemoveAt(random.Next(1, curve.Count));
+        // Only being too slow when hot may be left for the user to fix.
+        True(FanCurve.Problem(curve) is not { } problem || problem.StartsWith("The fan must run at"), FanCurve.Problem(curve) ?? "");
+    }
+});
+Test("fan curves and power limits come back after a restart, until they are turned off", () =>
+{
+    var folder = Path.Combine(root, "remember"); var ec = new SimulatedEc(); var c = Unlocked(ec, folder);
+    c.ApplyFanCurves(FanProfile.Presets["Cool"]); c.SetPowerLimits(20, 30); c.SaveFanProfile("Mine", FanProfile.Presets["Quiet"]); c.Release();
+
+    var fresh = new SimulatedEc(); var again = Make(fresh, folder); // A restart clears the controller.
+    again.ReapplyPerformance();
+    True(again.CurveActive && (fresh.Read(Reg.FanTableEnable) & 4) != 0 && fresh.Read(Reg.CpuTable + 32) == 60, "curve not restored");
+    True(fresh.Read(Reg.Pl1) == 20 && fresh.Read(Reg.Pl2) == 30, "limits not restored");
+    True(again.FanProfileNamed("Mine").Gap == 5 && again.FanProfileNames.Length == 4, "profile lost");
+    Throws(() => again.DeleteFanProfile("Quiet"), "built in"); Throws(() => again.SaveFanProfile("Cool", FanProfile.Presets["Cool"]), "built in");
+
+    again.AutomaticFans(); again.OriginalPowerLimits();
+    True(fresh.Read(Reg.Pl1) == 0 && fresh.Read(Reg.Pl2) == 0, "original limits not back");
+    var last = new SimulatedEc(); var off = Make(last, folder); off.ReapplyPerformance();
+    True(!off.CurveActive && last.Read(Reg.Pl1) == 0, "came back after being turned off");
+});
+Test("saved settings pass the same safety checks", () =>
+{
+    var folder = Path.Combine(root, "edited"); var c = Unlocked(new(), folder); c.ApplyFanCurves(FanProfile.Presets["Cool"]); c.SetPowerLimits(20, 30);
+    var file = Directory.GetFiles(folder, "*.json").Single();
+    File.WriteAllText(file, File.ReadAllText(file).Replace("\"PowerLimits\":[20,30]", "\"PowerLimits\":[200,200]").Replace("\"Percent\":100", "\"Percent\":10"));
+    var ec = new SimulatedEc(); var again = Make(ec, folder);
+    Throws(again.ReapplyPerformance, "can't slow down");
+    True(ec.Read(Reg.Pl1) == 0 && (ec.Read(Reg.FanTableEnable) & 4) == 0, "applied an unsafe setting");
+});
+Test("learning auto settles near its target and stays between Quiet and Cool", () =>
+{
+    // A simple laptop: more power means hotter, more fan means cooler, and both change slowly.
+    (double Temperature, double Fan, FanProfile Fans, int Late) Run(int target, double watts, FanProfile fans, bool learn = true)
+    {
+        var learner = new FanLearner(); double t = 60, fan = 40, tSum = 0, fanSum = 0; int late = 0, count = 0, zone = 0; var time = DateTime.Now;
+        for (var n = 0; n < 30 * 240; n++)
+        {
+            var table = FanCurve.ToTable(fans.Cpu, fans.Gap);
+            while (t >= table[zone]) zone++;
+            while (zone > 0 && t < table[16 + zone]) zone--;
+            fan += Math.Clamp(table[32 + zone] / 2.0 - fan, -3, 3);
+            t += (25 + watts * 100 / (30 + fan) - t) * 0.1;
+            time = time.AddSeconds(2);
+            if (learner.Observe(new(time, (int)t, 0, 0, 0, (int)fan, (int)fan, 0, 0, 0), fans, target) is { } better && learn)
+            {
+                fans = better; if (n > 30 * 180) late++;
+                True(fans.Problem is null, fans.Problem ?? "");
+                foreach (var p in fans.Cpu) True(p.Percent >= FanCurve.SpeedAt(FanProfile.Presets["Quiet"].Cpu, p.Temperature) && p.Percent <= FanCurve.SpeedAt(FanProfile.Presets["Cool"].Cpu, p.Temperature), "left the safe range");
+            }
+            if (n > 30 * 180) { tSum += t; fanSum += fan; count++; }
+        }
+        return (tSum / count, fanSum / count, fans, late);
+    }
+    foreach (var watts in new[] { 15.0, 30, 45, 60 })
+    {
+        var quiet = Run(80, watts, FanLearner.Start); var cool = Run(66, watts, FanLearner.Start);
+        Console.WriteLine($"      {watts} W: aim 80 -> {quiet.Temperature:0} °C at {quiet.Fan:0}% (gap {quiet.Fans.Gap}, late changes {quiet.Late}); aim 66 -> {cool.Temperature:0} °C at {cool.Fan:0}% (gap {cool.Fans.Gap}, late changes {cool.Late})");
+        True(quiet.Fan <= cool.Fan + 1 && cool.Temperature <= quiet.Temperature + 1, "the target made no sense");
+        True(quiet.Temperature <= 86, "ran hot"); 
+        // At light load it should end up as quiet as the Quiet profile, which is the slowest it may go.
+        True(watts > 30 || quiet.Fan < Run(80, watts, FanLearner.Start, learn: false).Fan - 3 && quiet.Fan < Run(80, watts, FanProfile.Presets["Quiet"], learn: false).Fan + 2, "didn't get quieter where there was room"); True(quiet.Late <= 3 && cool.Late <= 3, "never settled");
+        True(quiet.Fans.Gpu.Zip(FanLearner.Start.Gpu).All(p => p.First.Percent == p.Second.Percent), "learned from a sleeping GPU");
+    }
+});
+Test("learning auto is remembered, and stops when the user takes over", () =>
+{
+    var folder = Path.Combine(root, "learn"); var ec = new SimulatedEc { FixedTemperature = 60 }; var c = Unlocked(ec, folder);
+    c.StartLearning(80);
+    var time = DateTime.Now; Sample Hot() => new(time = time.AddSeconds(2), 84, 84, 3000, 3000, 75, 75, 0, 1, 0);
+    var before = c.SavedFans!; var changes = 0;
+    for (var i = 0; i < FanLearner.WindowLength * 2; i++) if (c.Learn(Hot())) changes++;
+    True(changes == 2 && c.Learned.Fans!.Changes == 2 && FanCurve.SpeedAt(c.SavedFans!.Cpu, 80) == FanCurve.SpeedAt(before.Cpu, 80) + 8, $"learned {changes} times");
+    True(ec.Read((ushort)(Reg.CpuTable + 32 + 8)) == 2 * FanCurve.SpeedAt(c.SavedFans!.Cpu, 80), "the controller didn't get it");
+    for (var i = 0; i < 90; i++) True(!c.Learn(Hot() with { Mode = 0x40 }), "learned from fan boost");
+    c.Release();
+    var again = Make(new SimulatedEc(), folder); again.ReapplyPerformance();
+    True(again.Learned is { On: true, Fans.Changes: 2 } && again.CurveActive, "forgot");
+    again.ApplyFanCurves(FanProfile.Presets["Quiet"]);
+    for (var i = 0; i < 90; i++) True(!again.Learn(Hot()), "changed the user's own curve");
+    True(FanCurve.SpeedAt(again.SavedFans!.Cpu, 80) == 50, "the user's curve is gone");
+    again.StartLearning(70); True(again.Learned.Fans is { Changes: 2, Target: 70 }, "lost what it learned");
+    again.StartLearning(70, startOver: true); True(again.Learned.Fans!.Changes == 0, "didn't start over");
+    again.AutomaticFans(); True(!again.Learned.On && !again.CurveActive, "still on");
+});
 Test("a failed fan table leaves automatic cooling on", () =>
 {
     var ec = new FailingEc(Reg.GpuTable + 5); var c = new Controller(ec, Path.Combine(root, "failing"), () => null);
     c.Confirm(Feature.Curve, [Flip(Reg.CpuTable, 0xFF)]);
-    Throws(() => c.ApplyFanCurves(FanCurve.Default, FanCurve.Default), "didn't accept");
+    Throws(() => c.ApplyFanCurves(FanProfile.Presets["Balanced"]), "didn't accept");
     True((ec.Read(Reg.FanTableEnable) & 4) == 0, "custom table is on");
 });
 Test("leaving hands the fans back", () =>
 {
     var ec = new SimulatedEc(); var c = Unlocked(ec);
-    c.ApplyFanCurves(FanCurve.Default, FanCurve.Default);
+    c.ApplyFanCurves(FanProfile.Presets["Balanced"]);
     True((ec.Read(Reg.FanTableEnable) & 4) != 0 && (ec.Read(Reg.ApOem) & 1) != 0, "curve not applied");
     True(ec.Read(0xF5C) != 0 && ec.Read(0xF5D) == 0 && ec.Read(0xF5E) == 0 && ec.Read(0xF5F) == 0, "wrote the control registers after the GPU table");
     Throws(() => c.Apply(Feature.Curve, w => w.Set(0xF5F, 1)), "isn't allowed");

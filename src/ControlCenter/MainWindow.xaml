@@ -69,25 +69,52 @@
                 <Label Content="Sustained (W)" Target="{Binding ElementName=Pl1Box}" VerticalAlignment="Center"/><TextBox x:Name="Pl1Box" Width="70" Margin="4,0,16,0"/>
                 <Label Content="Short-term (W)" Target="{Binding ElementName=Pl2Box}" VerticalAlignment="Center"/><TextBox x:Name="Pl2Box" Width="70" Margin="4,0,0,0"/>
               </StackPanel>
-              <Button Style="{StaticResource Go}" Content="Apply limits" Click="SetPower"/>
+              <StackPanel Orientation="Horizontal">
+                <Button Style="{StaticResource Go}" Content="Apply limits" Click="SetPower"/>
+                <Button Style="{StaticResource Go}" Content="Back to original limits" Click="OriginalPower"/>
+              </StackPanel>
             </StackPanel></StackPanel></GroupBox>
           <GroupBox Header="Custom fan curves"><StackPanel>
             <TextBlock x:Name="CurveLock" Style="{StaticResource Lock}"/>
-            <TextBlock TextWrapping="Wrap" Margin="0,0,0,8" Text="Each row means: from this temperature, run at this speed. Fans always run flat out from 95 °C. The curve lasts while this app is running, in the window or the tray."/>
-            <UniformGrid Columns="2">
-              <StackPanel Margin="0,0,8,0"><TextBlock Text="CPU fan" FontWeight="SemiBold"/><DataGrid x:Name="CpuCurve" AutoGenerateColumns="False" CanUserSortColumns="False" MaxHeight="330" AutomationProperties.Name="CPU fan curve">
-                <DataGrid.Columns><DataGridTextColumn Header="From °C" Binding="{Binding Temperature}" Width="*"/><DataGridTextColumn Header="Speed %" Binding="{Binding Percent}" Width="*"/></DataGrid.Columns></DataGrid></StackPanel>
-              <StackPanel Margin="8,0,0,0"><TextBlock Text="GPU fan" FontWeight="SemiBold"/><DataGrid x:Name="GpuCurve" AutoGenerateColumns="False" CanUserSortColumns="False" MaxHeight="330" AutomationProperties.Name="GPU fan curve">
-                <DataGrid.Columns><DataGridTextColumn Header="From °C" Binding="{Binding Temperature}" Width="*"/><DataGridTextColumn Header="Speed %" Binding="{Binding Percent}" Width="*"/></DataGrid.Columns></DataGrid></StackPanel>
-            </UniformGrid>
-            <WrapPanel>
-              <Button Style="{StaticResource Go}" Content="Load a vendor fan table..." Click="ImportCurve"/>
-              <Button Style="{StaticResource Go}" Content="Reset table" Click="ResetCurve"/>
-              <StackPanel x:Name="CurvePanel" Orientation="Horizontal">
-                <Button Style="{StaticResource Go}" Content="Apply curves" Click="SetCurve"/>
-                <Button Style="{StaticResource Go}" Content="Back to automatic" Click="AutoFans"/>
+            <TextBlock x:Name="CurveNow" TextWrapping="Wrap" Margin="0,0,0,8"/>
+            <StackPanel x:Name="LearnPanel" Margin="0,8,0,16" IsEnabled="{Binding IsEnabled, ElementName=CurvePanel}">
+              <TextBlock Text="Learning auto" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,4"/>
+              <TextBlock TextWrapping="Wrap" Margin="0,0,0,8" Text="Learns the quietest fan speeds that keep this laptop near the temperature you choose. It adjusts a little at a time as you use the laptop, and always stays between the Quiet and Cool curves."/>
+              <TextBlock x:Name="LearnText" Text="Aim for 65 °C or less"/>
+              <Slider x:Name="LearnTarget" Minimum="65" Maximum="85" TickFrequency="1" IsSnapToTickEnabled="True" Width="260" HorizontalAlignment="Left" AutomationProperties.Name="Temperature to aim for"/>
+              <StackPanel Orientation="Horizontal">
+                <Button Style="{StaticResource Go}" Content="Use learning auto" Click="UseLearning"/>
+                <Button Style="{StaticResource Go}" Content="Start over" Click="RestartLearning"/>
               </StackPanel>
-            </WrapPanel></StackPanel></GroupBox>
+            </StackPanel>
+            <TextBlock Text="Your own curves" FontSize="16" FontWeight="SemiBold"/>
+            <WrapPanel Margin="0,0,0,12">
+              <ComboBox x:Name="FanNames" IsEditable="True" Width="200" Margin="0,8,8,0" AutomationProperties.Name="Fan profile"/>
+              <Button Style="{StaticResource Go}" Content="Load" Click="LoadFans"/>
+              <Button Style="{StaticResource Go}" Content="Save" Click="SaveFans"/>
+              <Button Style="{StaticResource Go}" Content="Delete" Click="DeleteFans"/>
+              <Button Style="{StaticResource Go}" Content="Load a vendor fan table..." Click="ImportCurve"/>
+            </WrapPanel>
+            <WrapPanel>
+              <RadioButton x:Name="CpuFan" Content="CPU fan" GroupName="Fan" IsChecked="True" Margin="0,0,16,0"/>
+              <RadioButton x:Name="GpuFan" Content="GPU fan" GroupName="Fan" Margin="0,0,16,0"/>
+              <CheckBox x:Name="SameCurve" Content="Same curve for both fans"/>
+            </WrapPanel>
+            <local:FanEditor x:Name="FanGraph" Height="300" Margin="0,8,0,8" AutomationProperties.Name="Fan curve" AutomationProperties.HelpText="Arrow keys move the selected point. Page Up and Page Down pick another. Insert adds one and Delete removes it."/>
+            <TextBlock TextWrapping="Wrap" Margin="0,0,0,8" Text="Drag a point to change it, or double-click to add one. Red areas are too slow to be safe, and fans always run flat out from 95 °C."/>
+            <TextBlock x:Name="FanProblem" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,0,8" AutomationProperties.LiveSetting="Polite"/>
+            <WrapPanel>
+              <Label Content="From (°C)" Target="{Binding ElementName=PointTemperature}" VerticalAlignment="Center"/><TextBox x:Name="PointTemperature" Width="70" Margin="4,0,16,0"/>
+              <Label Content="Speed (%)" Target="{Binding ElementName=PointSpeed}" VerticalAlignment="Center"/><TextBox x:Name="PointSpeed" Width="70" Margin="4,0,16,0"/>
+              <Button x:Name="AddPointButton" Content="Add point" Margin="0,0,8,0" Click="AddPoint"/>
+              <Button x:Name="RemovePointButton" Content="Remove point" Click="RemovePoint"/>
+            </WrapPanel>
+            <TextBlock x:Name="GapText" Margin="0,16,0,0"/>
+            <Slider x:Name="FanGap" Maximum="10" TickFrequency="1" IsSnapToTickEnabled="True" Width="260" HorizontalAlignment="Left" AutomationProperties.Name="Degrees to cool before slowing down"/>
+            <StackPanel x:Name="CurvePanel" Orientation="Horizontal">
+              <Button x:Name="ApplyCurvesButton" Style="{StaticResource Go}" Content="Apply curves" Click="SetCurve"/>
+              <Button Style="{StaticResource Go}" Content="Back to automatic" Click="AutoFans"/>
+            </StackPanel></StackPanel></GroupBox>
         </StackPanel></ScrollViewer>
       </TabItem>
 

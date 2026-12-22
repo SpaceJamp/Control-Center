@@ -43,6 +43,11 @@ public sealed partial class Controller : IDisposable
         public HashSet<string> Confirmed { get; set; } = [];
         public Dictionary<ushort, byte> Original { get; set; } = [];
         public HashSet<byte> GpuModesSeen { get; set; } = [];
+        public FanProfile? Fans { get; set; }
+        public Dictionary<string, FanProfile> FanProfiles { get; set; } = [];
+        public int[]? PowerLimits { get; set; }
+        public LearnedFans? Learned { get; set; }
+        public bool Learning { get; set; }
     }
 
     static readonly string[] VendorProcesses = ["GCUService", "GCUBridge", "SystrayComponent", "GamingCenter3_Cross", "ControlCenterU", "GamingCenterU"];
@@ -161,10 +166,19 @@ public sealed partial class Controller : IDisposable
             throw new InvalidOperationException($"The original Control Center is running ({name}). Close it first, so the two don't fight over the fans.");
     }
 
-    public void ApplyFanCurves(IReadOnlyList<FanPoint> cpu, IReadOnlyList<FanPoint> gpu)
+    /// <summary>Uses curves the user chose, so learning stops.</summary>
+    public void ApplyFanCurves(FanProfile fans) => ApplyFanCurves(fans, learned: null);
+
+    void ApplyFanCurves(FanProfile fans, LearnedFans? learned)
     {
-        byte[] cpuTable = FanCurve.ToTable(cpu), gpuTable = FanCurve.ToTable(gpu);
-        Apply(Feature.Curve, w => WriteCurves(w, cpuTable, gpuTable));
+        if (fans.Problem is { } problem) throw new ArgumentException(problem);
+        byte[] cpuTable = FanCurve.ToTable(fans.Cpu, fans.Gap), gpuTable = FanCurve.ToTable(fans.Gpu, fans.Gap);
+        lock (_gate)
+        {
+            Apply(Feature.Curve, w => WriteCurves(w, cpuTable, gpuTable));
+            (_state.Fans, _state.Learning, _state.Learned) = (fans, learned is not null, learned ?? _state.Learned);
+            Save();
+        }
     }
 
     void WriteCurves(Writer w, byte[] cpuTable, byte[] gpuTable)
@@ -185,8 +199,13 @@ public sealed partial class Controller : IDisposable
 
     public void AutomaticFans()
     {
-        Apply(Feature.Curve, w => w.Set(Reg.FanTableEnable, 0, 0x04));
-        _curveActive = false;
+        lock (_gate)
+        {
+            (_state.Fans, _state.Learning) = (null, false);
+            Save();
+            Apply(Feature.Curve, w => w.Set(Reg.FanTableEnable, 0, 0x04));
+            _curveActive = false;
+        }
     }
 
     /// <summary>Highest power limit allowed: the controller's own gaming default. Null when it doesn't report one.</summary>
@@ -198,7 +217,12 @@ public sealed partial class Controller : IDisposable
             throw new InvalidOperationException("The controller doesn't report its default power limits, so there's no safe maximum.");
         if (pl1 < 5 || pl1 > cap1 || pl2 < pl1 || pl2 > cap2)
             throw new ArgumentException($"Use 5-{cap1} W sustained and up to {cap2} W short-term, with short-term at least as high as sustained.");
-        Apply(Feature.Power, w => { w.Set(Reg.Pl1, (byte)pl1); w.Set(Reg.Pl2, (byte)pl2); });
+        lock (_gate)
+        {
+            Apply(Feature.Power, w => { w.Set(Reg.Pl1, (byte)pl1); w.Set(Reg.Pl2, (byte)pl2); });
+            _state.PowerLimits = [pl1, pl2];
+            Save();
+        }
     }
 
     /// <summary>Puts back every value saved before this app first changed it.</summary>
@@ -210,6 +234,7 @@ public sealed partial class Controller : IDisposable
             AddLog("Restoring original values");
             PutBack(new Writer(this, [.. Feature.All.SelectMany(f => f.Writes), AppControl]), _state.Original);
             _state.Original.Clear();
+            (_state.Fans, _state.PowerLimits, _state.Learning) = (null, null, false);
             _curveActive = _wrote = false;
             Save();
         }

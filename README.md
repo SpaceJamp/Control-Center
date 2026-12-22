@@ -14,6 +14,14 @@ Tried on one laptop so far (Eluktronics MECH-15 G3): its readings, performance m
 
 The installed app starts with Windows, in the tray. You can turn that off on the Dashboard. Remove it from Windows Settings > Apps; your saved settings stay in `%LOCALAPPDATA%\ControlCenterNative`.
 
+## Fans
+
+The Performance page has a fan curve editor for each fan. Drag the points, start from Quiet, Balanced or Cool, or save your own profiles. A setting keeps the fans from speeding up and slowing down over and over. Curves that would let the laptop overheat are refused, and fans always run flat out from 95 °C.
+
+**Learning auto** adjusts the curve for you. Choose a temperature to aim for. After each steady minute it slows the fans where there is room to spare, speeds them up where the laptop runs hot, and widens the slow-down gap if the fans keep changing speed. It always stays between Quiet and Cool. Everything it learns stays on the laptop.
+
+Your fan curves, power limits and lighting come back after a restart or sleep. The curves need the app running, in its window or the tray. When it exits, the laptop controls the fans again.
+
 ## Updates
 
 The app looks for a new build when it starts and once a day, and asks before installing it. The only thing it contacts is GitHub.

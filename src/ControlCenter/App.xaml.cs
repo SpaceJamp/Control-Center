@@ -50,10 +50,16 @@ public partial class App : Application
         ThreadPool.RegisterWaitForSingleObject(open, (_, _) => Dispatcher.BeginInvoke(Open), null, Timeout.Infinite, executeOnlyOnce: false);
         ThreadPool.RegisterWaitForSingleObject(exit, (_, _) => Dispatcher.BeginInvoke(() => Shutdown()), null, Timeout.Infinite, executeOnlyOnce: true);
         if (!tray) window.Show();
+        void RestoreSettings()
+        {
+            Restore(_lighting.Reapply); // The Lighting page shows any problem.
+            Restore(_controller.ReapplyPerformance, error => _tray.ShowBalloonTip(5000, "Control Center", $"Your fan curves or power limits couldn't be put back. {error}", Forms.ToolTipIcon.Warning), () => window.RefreshLocks());
+        }
+        RestoreSettings();
+        Learn(window);
+        SystemEvents.PowerModeChanged += (_, change) => { if (change.Mode == PowerModes.Resume) RestoreSettings(); };
         if (_controller.IsDemo) return;
         Task.Run(Updater.CleanUp);
-        RestoreLighting();
-        SystemEvents.PowerModeChanged += (_, change) => { if (change.Mode == PowerModes.Resume) RestoreLighting(); };
         if (StartWithWindows.IsInstalledCopy) SetUpStartup(_controller.Folder);
     }
 
@@ -63,15 +69,29 @@ public partial class App : Application
         return new(stream, Forms.SystemInformation.SmallIconSize);
     }
 
-    /// <summary>The USB keyboard can take a few seconds to appear after signing in or waking.</summary>
-    void RestoreLighting() => Task.Run(async () =>
+    /// <summary>Runs in the tray too, so learning auto keeps learning.</summary>
+    void Learn(MainWindow window) => Task.Run(async () =>
     {
-        for (var i = 0; i < 4; i++)
+        while (true)
+        {
+            await Task.Delay(2000);
+            var changed = true;
+            try { changed = _controller!.Learn(); }
+            catch (Exception) { } // The Performance page shows who controls the fans now.
+            if (changed) _ = Dispatcher.BeginInvoke(() => window.RefreshLocks());
+        }
+    });
+
+    /// <summary>Puts saved settings back. The hardware can take a few seconds to be ready after signing in or waking.</summary>
+    void Restore(Action work, Action<string>? failed = null, Func<Task>? then = null) => Task.Run(async () =>
+    {
+        for (var i = 1; i <= 4; i++)
         {
             await Task.Delay(3000);
-            try { _lighting!.Reapply(); return; }
-            catch (Exception) { } // The Lighting page shows any problem.
+            try { work(); break; }
+            catch (Exception error) { if (i == 4) _ = Dispatcher.BeginInvoke(() => failed?.Invoke(error.Message)); }
         }
+        if (then is not null) _ = Dispatcher.BeginInvoke(then);
     });
 
     /// <summary>Turns startup on the first time the installed app runs. The checkbox decides the rest.</summary>

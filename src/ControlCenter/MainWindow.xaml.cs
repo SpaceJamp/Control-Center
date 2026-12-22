@@ -40,7 +40,7 @@ public partial class MainWindow : Window
         SetUpUpdates();
         FakeButton.Visibility = controller.IsDemo ? Visibility.Visible : Visibility.Collapsed;
         ModelNow.Text = $"Model: {controller.ProjectName ?? "not recognised"} (0x{controller.ProjectId:X2}), board {controller.Board}";
-        ShowCurves(FanCurve.Default, FanCurve.Default);
+        SetUpFans();
         StartupBox.IsEnabled = false;
         Closing += (_, e) => { e.Cancel = true; Hide(); };
         Loaded += async (_, _) => { await RefreshLocks(); await RefreshControls(); await RefreshGpu(); await RefreshStartup(); await LookForKeyboard(); };
@@ -71,6 +71,7 @@ public partial class MainWindow : Window
             BatteryNow.Text = $"Battery: {battery}";
             TempChart.Show([.. _history.Select(h => new double[] { h.CpuTemp, h.GpuTemp })]);
             FanChart.Show([.. _history.Select(h => new double[] { h.Fan1Rpm, h.Fan2Rpm })]);
+            ShowFanNow();
             BannerText.Text = _controller.IsDemo ? "Demo mode: the laptop's driver wasn't found, so every reading here is simulated."
                 : vendor is not null ? $"The original Control Center is running ({vendor}). This app won't change anything until it's closed." : "";
             Banner.Visibility = BannerText.Text == "" ? Visibility.Collapsed : Visibility.Visible;
@@ -81,12 +82,13 @@ public partial class MainWindow : Window
         finally { _sampling = false; }
     }
 
-    async Task RefreshLocks()
+    public async Task RefreshLocks()
     {
         await Try(null, () =>
         {
             var reasons = _features.Select(f => _controller.WhyLocked(f.Feature)).ToArray();
             int? cap1 = _controller.PowerCap(Reg.Pl1Default), cap2 = _controller.PowerCap(Reg.Pl2Default);
+            var (curves, learned) = (_controller.CurveActive, _controller.Learned);
             byte pl1 = _controller.Read(Reg.Pl1), pl2 = _controller.Read(Reg.Pl2);
             Dispatcher.Invoke(() =>
             {
@@ -98,6 +100,7 @@ public partial class MainWindow : Window
                 }
                 PowerInfo.Text = cap1 is null || cap2 is null ? "The controller doesn't report a safe maximum." : $"Now {Watts(pl1)} sustained, {Watts(pl2)} short-term. The most allowed is {cap1} W and {cap2} W.";
                 if (Pl1Box.Text == "") (Pl1Box.Text, Pl2Box.Text) = ($"{(pl1 > 0 ? pl1 : cap1)}", $"{(pl2 > 0 ? pl2 : cap2)}");
+                ShowFanControl(curves, learned);
                 RestoreButton.IsEnabled = _controller.HasOriginals;
             });
         });
@@ -185,37 +188,7 @@ public partial class MainWindow : Window
         Change("Power limits changed.", () => _controller.SetPowerLimits(pl1, pl2));
     }
 
-    void ShowCurves(List<FanPoint> cpu, List<FanPoint> gpu)
-    {
-        CpuCurve.ItemsSource = new ObservableCollection<FanPoint>(cpu);
-        GpuCurve.ItemsSource = new ObservableCollection<FanPoint>(gpu);
-    }
-
-    void ResetCurve(object sender, RoutedEventArgs e) => ShowCurves(FanCurve.Default, FanCurve.Default);
-    void AutoFans(object sender, RoutedEventArgs e) => Change("The laptop controls the fans again.", _controller.AutomaticFans);
-
-    void SetCurve(object sender, RoutedEventArgs e)
-    {
-        // Finish any cell still being typed in; a cell with bad input refuses to commit.
-        if (!CpuCurve.CommitEdit(DataGridEditingUnit.Row, true) || !GpuCurve.CommitEdit(DataGridEditingUnit.Row, true)) { Status.Text = "Finish or correct the cell you are editing first."; return; }
-        FanPoint[] cpu = [.. (ObservableCollection<FanPoint>)CpuCurve.ItemsSource], gpu = [.. (ObservableCollection<FanPoint>)GpuCurve.ItemsSource];
-        if (FanCurve.Problem(cpu) is { } p1) { Status.Text = $"CPU fan: {p1}"; return; }
-        if (FanCurve.Problem(gpu) is { } p2) { Status.Text = $"GPU fan: {p2}"; return; }
-        Change("Fan curves applied.", () => _controller.ApplyFanCurves(cpu, gpu));
-    }
-
-    async void ImportCurve(object sender, RoutedEventArgs e)
-    {
-        var dialog = new OpenFileDialog { Filter = "Vendor fan table|*.json", Title = "Open a file from the UserFanTables folder" };
-        if (dialog.ShowDialog(this) != true) return;
-        (List<FanPoint> Cpu, List<FanPoint> Gpu) curves = ([], []);
-        if (!await Try(null, () => curves = FanCurve.Import(File.ReadAllText(dialog.FileName)))) return;
-        // Laptops without a second heat source ship an empty GPU table.
-        var gpu = FanCurve.Problem(curves.Gpu) is null ? curves.Gpu : curves.Cpu;
-        ShowCurves(curves.Cpu, gpu);
-        Status.Text = FanCurve.Problem(curves.Cpu) is { } problem ? $"Loaded, but it needs a change before you can apply it. {problem}"
-            : gpu == curves.Cpu ? "Loaded. The file has no usable GPU curve, so both fans follow the CPU one." : "Loaded. Nothing changes until you press Apply curves.";
-    }
+    void OriginalPower(object sender, RoutedEventArgs e) { (Pl1Box.Text, Pl2Box.Text) = ("", ""); Change("The original power limits are back.", _controller.OriginalPowerLimits); }
 
     void SetKeyboard(object sender, RoutedEventArgs e)
     {
