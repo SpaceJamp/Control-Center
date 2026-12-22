@@ -38,6 +38,6 @@ iGPU-only mode, AI camera features, water-cooler Bluetooth, game overlay, overcl
 
 ## Known limits
 
-- Tested only on a simulated controller and firmware, not yet on a laptop.
+- Readings checked on an Eluktronics MECH-15 G3 (board GM5ZxxO, project `0x10`). Writes tested only on a simulated controller and firmware.
 - Custom settings are not reapplied after a restart.
-- The second fan's low speed byte differs between sources (`0x46B` or `0x46D`). Diagnostics shows both.
+- The second fan's low speed byte differs between sources (`0x46B` or `0x46D`). On the GM5ZxxO, `0x46D` is right: it follows the fan and `0x46B` does not.

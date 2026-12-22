@@ -102,19 +102,32 @@ public sealed partial class Controller : IDisposable
     public bool HasOriginals { get { lock (_gate) return _state.Original.Count > 0; } }
     public LogEntry[] Log { get { lock (_log) return [.. _log]; } }
 
+    public bool IsSupported(Feature feature) => feature.Support is not { } s || (Read(s.Address) & s.Mask) != 0;
+
     /// <summary>Null when the feature may be used, otherwise why it is locked.</summary>
     public string? WhyLocked(Feature feature)
     {
         if (ProjectName is null) return $"This laptop model (0x{ProjectId:X2}) isn't recognised.";
-        if (feature.Support is { } s && (Read(s.Address) & s.Mask) == 0) return "This laptop doesn't report support for it.";
+        if (!IsSupported(feature)) return "This laptop doesn't report support for it.";
         lock (_gate)
-            if (!_state.Confirmed.Contains(feature.Id)) return "Not confirmed on this laptop yet. Use Diagnostics > Confirm a control.";
+            if (!_state.Confirmed.Contains(feature.Id)) return "Not confirmed on this laptop yet. Use Diagnostics > Confirm controls.";
         return null;
+    }
+
+    static bool Proves(Feature feature, IEnumerable<Change> changes) =>
+        changes.Any(c => feature.Proof.Any(p => p.Address == c.Address && ((c.Before ^ c.After) & p.Mask) != 0));
+
+    /// <summary>Unlocks every supported feature whose own registers are among the changes, and returns the newly unlocked ones.</summary>
+    public List<Feature> ConfirmAll(IReadOnlyCollection<Change> changes)
+    {
+        var proven = Feature.All.Where(f => Proves(f, changes) && IsSupported(f) && WhyLocked(f) is not null).ToList();
+        foreach (var feature in proven) Confirm(feature, changes);
+        return proven;
     }
 
     public void Confirm(Feature feature, IEnumerable<Change> changes)
     {
-        if (!changes.Any(c => feature.Proof.Any(p => p.Address == c.Address && ((c.Before ^ c.After) & p.Mask) != 0)))
+        if (!Proves(feature, changes))
             throw new InvalidOperationException($"None of the registers for \"{feature.Title}\" changed, so it stays locked.");
         lock (_gate)
         {
@@ -225,9 +238,10 @@ public sealed partial class Controller : IDisposable
     }
 
     /// <summary>Demo only: stands in for the original app changing a setting.</summary>
-    public void SimulateChange(Bits bits)
+    public void SimulateChanges()
     {
-        if (IsDemo) _ec.Write(bits.Address, (byte)(Read(bits.Address) ^ bits.Mask));
+        if (!IsDemo) return;
+        foreach (var bits in Feature.All.Select(f => f.Proof[0])) _ec.Write(bits.Address, (byte)(Read(bits.Address) ^ bits.Mask));
     }
 
     void Save()

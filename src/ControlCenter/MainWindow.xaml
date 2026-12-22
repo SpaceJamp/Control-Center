@@ -13,7 +13,10 @@
       <TextBlock x:Name="BannerText" Foreground="White" TextWrapping="Wrap"/>
     </Border>
     <Border DockPanel.Dock="Bottom" Padding="16,8">
-      <TextBlock x:Name="Status" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Text="Ready"/>
+      <DockPanel>
+        <TextBlock x:Name="Build" Margin="0,0,24,0" Opacity="0.7"/>
+        <TextBlock x:Name="Status" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Text="Ready"/>
+      </DockPanel>
     </Border>
     <TabControl x:Name="Tabs" TabStripPlacement="Left">
 
@@ -163,14 +166,18 @@
               <DataGridTextColumn Header="Result" Binding="{Binding Result}" Width="80"/><DataGridTextColumn Header="Check" Binding="{Binding Name}" Width="200"/>
               <DataGridTextColumn Header="Detail" Binding="{Binding Detail}" Width="*"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
             </DataGrid.Columns></DataGrid></DockPanel></TabItem>
-          <TabItem Header="Confirm a control"><DockPanel Margin="8">
-            <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Text="Pick a control, press Start and wait until it says Ready. Then make that one change in the original Control Center or with the laptop's own key. If the right register moves, the control unlocks. Recording only reads."/>
+          <TabItem Header="Confirm controls"><DockPanel Margin="8">
+            <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Text="Press Start and wait until it says Ready. Then make each change below in the original Control Center or with the laptop's own keys, in any order. Each control unlocks when its own registers move. Recording only reads."/>
             <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-              <ComboBox x:Name="Target" Margin="0,8,8,0" MinWidth="190" AutomationProperties.Name="Control to confirm" SelectionChanged="TargetChanged"/>
               <Button x:Name="RecordButton" Style="{StaticResource Go}" Content="Start" Click="Record"/>
-              <Button x:Name="FakeButton" Style="{StaticResource Go}" Content="Demo: make the change" Click="FakeChange" IsEnabled="False"/>
+              <Button Style="{StaticResource Go}" Content="Save report..." Click="SaveReport"/>
+              <Button x:Name="FakeButton" Style="{StaticResource Go}" Content="Demo: make the changes" Click="FakeChanges" IsEnabled="False"/>
             </WrapPanel>
-            <TextBlock x:Name="RecordStatus" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8" AutomationProperties.LiveSetting="Polite"/>
+            <TextBlock x:Name="RecordStatus" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8" Text="Not recording." AutomationProperties.LiveSetting="Polite"/>
+            <DataGrid x:Name="Controls" DockPanel.Dock="Top" AutoGenerateColumns="False" IsReadOnly="True" Margin="0,0,0,12" MaxHeight="340" AutomationProperties.Name="Controls to confirm"><DataGrid.Columns>
+              <DataGridTextColumn Header="Control" Binding="{Binding Name}" Width="170"/><DataGridTextColumn Header="Change to make" Binding="{Binding Change}" Width="*"/>
+              <DataGridTextColumn Header="Result" Binding="{Binding Result}" Width="150"/>
+            </DataGrid.Columns></DataGrid>
             <DataGrid x:Name="Changes" AutoGenerateColumns="False" IsReadOnly="True" AutomationProperties.Name="Recorded changes"><DataGrid.Columns>
               <DataGridTextColumn Header="Time" Binding="{Binding Time, StringFormat=HH:mm:ss}" Width="80"/><DataGridTextColumn Header="Register" Binding="{Binding Register}" Width="80"/>
               <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="*"/><DataGridTextColumn Header="Before (hex, binary)" Binding="{Binding From}" Width="150"/><DataGridTextColumn Header="After (hex, binary)" Binding="{Binding To}" Width="150"/>

@@ -146,12 +146,26 @@ Test("leaving hands the fans back", () =>
 Test("the recorder sees the change and ignores moving sensors", () =>
 {
     var ec = new SimulatedEc { FixedTemperature = 50 }; var c = Make(ec); var r = new Recorder(c);
-    r.Baseline(1, 0); ec.FixedTemperature = 60; r.Baseline(1, 0);
-    True(r.Ignored > 0, "ignored nothing");
+    const ushort unlisted = 0x6F0; // Moves on its own, but isn't a sensor the recorder already knows.
+    var known = r.Ignored;
+    r.Baseline(1, 0); ec.FixedTemperature = 60; ec.Write(unlisted, 1); r.Baseline(1, 0); ec.Write(unlisted, 2);
+    True(r.Ignored == known + 1, "didn't learn the moving register");
     ec.FixedTemperature = 70; ec.Write(Reg.FanMode, 0x10);
     var found = r.Poll();
     True(found is [{ Address: Reg.FanMode, Before: 0, After: 0x10 }], $"found {string.Join(", ", found.Select(f => f.Register))}");
     c.Confirm(Feature.Mode, r.Changes);
+});
+Test("one recording confirms every control that changed, and only those", () =>
+{
+    var ec = new SimulatedEc { FixedTemperature = 50 }; ec.Write(Reg.Support2, 0); // No keyboard colour, like the MECH-15 G3.
+    var c = Make(ec); var r = new Recorder(c);
+    r.Baseline(1, 0);
+    ec.Write(Reg.FanMode, 0x10); ec.Write(Reg.ChargeLimit, 80); ec.Write(Reg.KeyboardRed, 1);
+    var found = c.ConfirmAll(r.Poll());
+    True(found.SequenceEqual([Feature.Mode, Feature.ChargeLimit]), $"confirmed {string.Join(", ", found)}");
+    True(Feature.All.Count(f => c.WhyLocked(f) is null) == 2, "unlocked something else");
+    ec.Write(Reg.FanMode, 0x50);
+    True(c.ConfirmAll(r.Poll()).SequenceEqual([Feature.Boost]), "didn't pick up a later change");
 });
 Test("diagnostics find a stalled fan and a hot CPU", () =>
 {

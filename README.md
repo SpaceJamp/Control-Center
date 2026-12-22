@@ -2,7 +2,7 @@
 
 A native Windows control center for Uniwill-based laptops such as XMG: temperatures, fans, performance modes, battery limits, lighting, hybrid/dGPU switching and diagnostics.
 
-It has not been tested on a real laptop yet. Every hardware control stays locked until you confirm it on yours.
+Its readings have been checked on one laptop (Eluktronics MECH-15 G3). Changing settings has not been tested on real hardware yet. Every hardware control stays locked until you confirm it on yours.
 
 ## On the laptop
 
@@ -10,7 +10,7 @@ It has not been tested on a real laptop yet. Every hardware control stays locked
 2. Unzip `ControlCenter.zip` anywhere and run `ControlCenter.exe`. Windows may warn that it isn't signed.
 3. Check that the Dashboard readings look right. An orange "Demo mode" bar means the driver wasn't found.
 4. Open **Diagnostics > Health**, press **Run checks**, then **Save report**.
-5. Open **Diagnostics > Confirm a control**. For each control, press **Start**, wait for "Ready", then make that change in the original app.
+5. Open the original app, then **Diagnostics > Confirm controls** in this one. Press **Start**, wait for "Ready", make each listed change in the original app, then press **Stop** and **Save report**.
 6. For hybrid/dGPU, switch once in the original app or the BIOS, then press **Check again** on the Performance page.
 7. To change settings from this app, stop the original one first. This app tells you while it is still running.
 
@@ -23,6 +23,6 @@ dotnet run --project tests
 powershell -ExecutionPolicy Bypass -File package.ps1
 ```
 
-`package.ps1` writes `dist\ControlCenter.zip`. Run `ControlCenter.exe --demo` to try the app without a laptop.
+`package.ps1` raises the build number, shown at the bottom left of the app and in reports, and writes `dist\ControlCenter.zip`. Run `ControlCenter.exe --demo` to try the app without a laptop.
 
 GPL-3.0. Not affiliated with Uniwill or XMG.

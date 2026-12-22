@@ -25,14 +25,13 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         _controller = controller;
+        Build.Text = $"Build {typeof(MainWindow).Assembly.GetName().Version?.Build}";
         _features =
         [
             (Feature.Mode, ModeLock, ModePanel), (Feature.Boost, BoostLock, BoostPanel), (Feature.Power, PowerLock, PowerPanel),
             (Feature.Curve, CurveLock, CurvePanel), (Feature.ChargeProfile, ProfileLock, ProfilePanel), (Feature.ChargeLimit, LimitLock, LimitPanel),
             (Feature.Keyboard, KeyboardLock, KeyboardPanel), (Feature.Lightbar, LightbarLock, LightbarPanel),
         ];
-        Target.ItemsSource = Feature.All;
-        Target.SelectedIndex = 0;
         Profiles.ItemsSource = DisplayProfile.All;
         Profiles.SelectedIndex = 0;
         UsbEffect.ItemsSource = IteKeyboard.Effects.Select(e => e.Name);
@@ -42,7 +41,7 @@ public partial class MainWindow : Window
         ShowCurves(FanCurve.Default, FanCurve.Default);
         StartupBox.IsEnabled = false;
         Closing += (_, e) => { e.Cancel = true; Hide(); };
-        Loaded += async (_, _) => { await RefreshLocks(); await RefreshGpu(); await RefreshStartup(); };
+        Loaded += async (_, _) => { await RefreshLocks(); await RefreshControls(); await RefreshGpu(); await RefreshStartup(); };
         // Reads the hardware only while the window is open, to save battery.
         IsVisibleChanged += async (_, _) =>
         {
@@ -95,12 +94,15 @@ public partial class MainWindow : Window
                     text.Visibility = reason is null ? Visibility.Collapsed : Visibility.Visible;
                     panel.IsEnabled = reason is null;
                 }
-                PowerInfo.Text = cap1 is null || cap2 is null ? "The controller doesn't report a safe maximum." : $"Now {pl1} W sustained, {pl2} W short-term. The most allowed is {cap1} W and {cap2} W.";
-                if (Pl1Box.Text == "") (Pl1Box.Text, Pl2Box.Text) = ($"{pl1}", $"{pl2}");
+                PowerInfo.Text = cap1 is null || cap2 is null ? "The controller doesn't report a safe maximum." : $"Now {Watts(pl1)} sustained, {Watts(pl2)} short-term. The most allowed is {cap1} W and {cap2} W.";
+                if (Pl1Box.Text == "") (Pl1Box.Text, Pl2Box.Text) = ($"{(pl1 > 0 ? pl1 : cap1)}", $"{(pl2 > 0 ? pl2 : cap2)}");
                 RestoreButton.IsEnabled = _controller.HasOriginals;
             });
         });
     }
+
+    // The controller holds 0 until something sets a limit.
+    static string Watts(byte limit) => limit == 0 ? "the laptop's default" : $"{limit} W";
 
     /// <summary>Runs controller work off the UI thread and shows how it went.</summary>
     async Task<bool> Try(string? done, Action work)
@@ -283,50 +285,65 @@ public partial class MainWindow : Window
 
     void Restore(object sender, RoutedEventArgs e) => Change("Original values restored.", _controller.RestoreOriginals);
 
-    void TargetChanged(object sender, SelectionChangedEventArgs e) => RecordStatus.Text = $"The change to make: {((Feature)Target.SelectedItem).HowToConfirm}.";
+    sealed record ControlRow(string Name, string Change, string Result);
+
+    async Task RefreshControls()
+    {
+        List<ControlRow> rows = [];
+        await Try(null, () =>
+        {
+            foreach (var f in Feature.All)
+                rows.Add(new(f.Title, char.ToUpper(f.HowToConfirm[0]) + f.HowToConfirm[1..], _controller.WhyLocked(f) is null ? "Confirmed" : _controller.IsSupported(f) ? "Not yet" : "Not on this laptop"));
+            string gpu;
+            try { var (_, hybrid, dgpu) = _controller.GpuState(); gpu = hybrid is null && dgpu is null ? "Confirmed" : "Not yet"; }
+            catch (InvalidOperationException) { gpu = "Not on this laptop"; }
+            rows.Add(new("Graphics mode", "Switch between hybrid and dGPU, then press Stop", gpu));
+        });
+        Controls.ItemsSource = rows;
+    }
 
     async void Record(object sender, RoutedEventArgs e)
     {
         if (_recording is not null) { _recording.Cancel(); return; }
-        var feature = (Feature)Target.SelectedItem;
         var stop = _recording = new CancellationTokenSource();
         var recorder = new Recorder(_controller);
         var shown = new ObservableCollection<Change>();
         Changes.ItemsSource = shown;
         RecordButton.Content = "Stop";
-        Target.IsEnabled = false;
         RecordStatus.Text = "Learning which registers move on their own. Don't change anything yet...";
-        var confirmed = false;
+        var confirmed = new List<Feature>();
         await Try(null, () =>
         {
             recorder.Baseline();
-            Dispatcher.Invoke(() => { RecordStatus.Text = $"Ready. Now {feature.HowToConfirm}."; FakeButton.IsEnabled = true; });
-            while (!stop.IsCancellationRequested && !confirmed)
+            var hint = _controller.IsDemo || _controller.VendorProcess is not null ? "" : " The original Control Center isn't running, so open it first unless the laptop has keys for these.";
+            Dispatcher.Invoke(() => { RecordStatus.Text = $"Ready. Make each change below, then press Stop.{hint}"; FakeButton.IsEnabled = true; });
+            while (!stop.IsCancellationRequested)
             {
                 var found = recorder.Poll();
                 if (found.Count > 0)
                 {
-                    Dispatcher.Invoke(() => { foreach (var change in found) shown.Insert(0, change); });
-                    try { _controller.Confirm(feature, found); confirmed = true; }
-                    catch (InvalidOperationException) { } // Something else changed; keep listening.
+                    var unlocked = _controller.ConfirmAll(found);
+                    confirmed.AddRange(unlocked);
+                    Dispatcher.Invoke(() =>
+                    {
+                        _allChanges.AddRange(found);
+                        foreach (var change in found) shown.Insert(0, change);
+                        if (unlocked.Count > 0) _ = RefreshControls();
+                    });
                 }
                 stop.Token.WaitHandle.WaitOne(300);
             }
         });
-        _allChanges.AddRange(recorder.Changes);
         _recording = null;
         RecordButton.Content = "Start";
-        Target.IsEnabled = true;
         FakeButton.IsEnabled = false;
-        RecordStatus.Text = confirmed ? $"Confirmed: {feature.Title} works the way this app expects." : $"Stopped. {feature.Title} is not confirmed by this recording.";
+        RecordStatus.Text = confirmed.Count == 0 ? "Stopped. Nothing new was confirmed. Save the report to see what changed." : $"Stopped. Newly confirmed: {string.Join(", ", confirmed)}. You can save the report now.";
+        await RefreshControls();
         await RefreshLocks();
+        await RefreshGpu();
     }
 
-    void FakeChange(object sender, RoutedEventArgs e)
-    {
-        var bit = ((Feature)Target.SelectedItem).Proof[0];
-        _controller.SimulateChange(bit);
-    }
+    void FakeChanges(object sender, RoutedEventArgs e) => _controller.SimulateChanges();
 
     async void ReadRegisters(object sender, RoutedEventArgs e) => await ShowRegisters();
 

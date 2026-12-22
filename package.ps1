@@ -1,5 +1,8 @@
 # Builds dist\ControlCenter.zip: the app plus this PC's own copy of the .NET runtime, so the laptop needs nothing installed.
 $ErrorActionPreference = 'Stop'
+$numberFile = Join-Path $PSScriptRoot 'build-number.txt'
+$number = 1 + (Get-Content $numberFile)
+Set-Content $numberFile $number
 $out = Join-Path $PSScriptRoot 'dist\ControlCenter'
 if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 dotnet publish "$PSScriptRoot\src\ControlCenter" -c Release -p:Portable=true -p:DebugType=none -o $out
@@ -15,3 +18,4 @@ foreach ($part in "host\fxr\$version", "shared\Microsoft.NETCore.App\$version", 
 Copy-Item "$dotnet\LICENSE.txt", "$dotnet\ThirdPartyNotices.txt" "$out\dotnet"
 Copy-Item "$PSScriptRoot\LICENSE" "$out\LICENSE.txt"
 Compress-Archive $out "$PSScriptRoot\dist\ControlCenter.zip" -Force
+"Packaged build $number"

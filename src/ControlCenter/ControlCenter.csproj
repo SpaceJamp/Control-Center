@@ -8,7 +8,9 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.1.0</Version>
+    <!-- package.ps1 raises this number for every packaged build. -->
+    <BuildNumber>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\..\build-number.txt').Trim())</BuildNumber>
+    <Version>0.1.$(BuildNumber)</Version>
     <NoWarn>$(NoWarn);WPF0001</NoWarn>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Portable)' == 'true'">

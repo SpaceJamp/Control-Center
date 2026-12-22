@@ -16,7 +16,12 @@ public sealed record Change(ushort Address, byte Before, byte After, DateTime Ti
 public sealed class Recorder(Controller controller)
 {
     readonly Dictionary<ushort, byte> _last = [];
-    readonly HashSet<ushort> _noisy = [];
+    // Sensors, including two seen moving by themselves on a GM5ZxxO board: 0x73A (copies the CPU temperature) and 0x6CE.
+    readonly HashSet<ushort> _noisy =
+    [
+        Reg.CpuTemp, Reg.GpuTemp, Reg.Fan1RpmHigh, Reg.Fan1RpmLow, Reg.Fan2RpmHigh, Reg.Fan2RpmLowLinux, Reg.Fan2RpmLowVendor,
+        Reg.Fan1Duty, Reg.Fan2Duty, 0x434, 0x435, 0x436, 0x437, 0x438, 0x439, 0x4A2, 0x6CE, 0x73A,
+    ];
     public List<Change> Changes { get; } = [];
     public int Ignored => _noisy.Count;
 
@@ -134,7 +139,7 @@ public static class Diagnostics
     public static string Report(Controller c, IReadOnlyList<Sample> history, IEnumerable<Change> changes)
     {
         var text = new StringBuilder();
-        text.AppendLine($"Control Center diagnostics, {DateTime.Now:u}, app {typeof(Diagnostics).Assembly.GetName().Version?.ToString(3)}, Windows {Environment.OSVersion.Version}");
+        text.AppendLine($"Control Center diagnostics, {DateTime.Now:yyyy-MM-dd HH:mm:ss}, app {typeof(Diagnostics).Assembly.GetName().Version?.ToString(3)}, Windows {Environment.OSVersion.Version}");
         text.AppendLine().AppendLine("CHECKS");
         foreach (var check in Run(c, history)) text.AppendLine($"[{check.Result}] {check.Name}: {check.Detail}");
         text.AppendLine().AppendLine("REGISTERS");

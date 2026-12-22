@@ -78,7 +78,6 @@ public sealed class SimulatedEc : IEc
         _ram[Reg.Support2] = 0x04;
         _ram[Reg.Support6] = 0x48;
         _ram[Reg.Pl1Default] = 45; _ram[Reg.Pl2Default] = 60;
-        _ram[Reg.Pl1] = 35; _ram[Reg.Pl2] = 55;
         _ram[Reg.ChargeLimit] = 100;
         _ram[Reg.LightbarRed] = 10; _ram[Reg.KeyboardRed] = 20;
         _ram[Reg.KeyboardStatus] = 0x40;
