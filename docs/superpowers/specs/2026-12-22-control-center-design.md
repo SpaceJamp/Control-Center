@@ -21,7 +21,7 @@ Register meanings come from constants in the vendor's service and are cross-chec
 
 ## Safety rules
 
-1. Every controller setting starts locked. It unlocks after its own register is seen changing on that laptop.
+1. Every controller setting starts locked. It unlocks after the automatic check, or after its own register is seen changing on that laptop. The automatic check needs the fans to respond for fan boost and fan curves; for the rest, the laptop must keep the new value. It puts every value back.
 2. A feature can write only its own register bits.
 3. Nothing is written while the original Control Center is running.
 4. Original values are saved to disk before the first write, and can be restored.

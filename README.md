@@ -10,7 +10,7 @@ Its readings have been checked on one laptop (Eluktronics MECH-15 G3). Changing 
 2. Unzip `ControlCenter.zip` anywhere and run `ControlCenter.exe`. Windows may warn that it isn't signed.
 3. Check that the Dashboard readings look right. An orange "Demo mode" bar means the driver wasn't found.
 4. Open **Diagnostics > Health**, press **Run checks**, then **Save report**.
-5. Open the original app, then **Diagnostics > Confirm controls** in this one. Press **Start**, wait for "Ready", make each listed change in the original app, then press **Stop** and **Save report**.
+5. Close the original app, then press **Check automatically** in **Diagnostics > Confirm controls**. It changes each control for a moment and puts the old value back. Then press **Save report**. **Record instead** only watches while you make the changes in the original app.
 6. For hybrid/dGPU, switch once in the original app or the BIOS, then press **Check again** on the Performance page.
 7. To change settings from this app, stop the original one first. This app tells you while it is still running.
 

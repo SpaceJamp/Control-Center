@@ -164,21 +164,23 @@ public sealed partial class Controller : IDisposable
     public void ApplyFanCurves(IReadOnlyList<FanPoint> cpu, IReadOnlyList<FanPoint> gpu)
     {
         byte[] cpuTable = FanCurve.ToTable(cpu), gpuTable = FanCurve.ToTable(gpu);
-        Apply(Feature.Curve, w =>
+        Apply(Feature.Curve, w => WriteCurves(w, cpuTable, gpuTable));
+    }
+
+    void WriteCurves(Writer w, byte[] cpuTable, byte[] gpuTable)
+    {
+        // The table is off while it is being written, so a failure part-way leaves automatic cooling on.
+        w.Set(Reg.FanTableEnable, 0, 0x04);
+        _curveActive = false;
+        w.Set(Reg.FanMode, 0, 0x40);
+        for (var i = 0; i < cpuTable.Length; i++)
         {
-            // The table is off while it is being written, so a failure part-way leaves automatic cooling on.
-            w.Set(Reg.FanTableEnable, 0, 0x04);
-            _curveActive = false;
-            w.Set(Reg.FanMode, 0, 0x40);
-            for (var i = 0; i < cpuTable.Length; i++)
-            {
-                w.Set((ushort)(Reg.CpuTable + i), cpuTable[i]);
-                if (Reg.GpuTable + i <= Reg.TableWritableEnd) w.Set((ushort)(Reg.GpuTable + i), gpuTable[i]);
-            }
-            w.Set(Reg.FanTableSplit, 0x80, 0x80);
-            _curveActive = true;
-            w.Set(Reg.FanTableEnable, 0x04, 0x04);
-        });
+            w.Set((ushort)(Reg.CpuTable + i), cpuTable[i]);
+            if (Reg.GpuTable + i <= Reg.TableWritableEnd) w.Set((ushort)(Reg.GpuTable + i), gpuTable[i]);
+        }
+        w.Set(Reg.FanTableSplit, 0x80, 0x80);
+        _curveActive = true;
+        w.Set(Reg.FanTableEnable, 0x04, 0x04);
     }
 
     public void AutomaticFans()
@@ -205,28 +207,31 @@ public sealed partial class Controller : IDisposable
         lock (_gate)
         {
             StopIfVendorRunning();
-            Bits[] allowed = [.. Feature.All.SelectMany(f => f.Writes), AppControl];
-            var writer = new Writer(this, allowed);
             AddLog("Restoring original values");
-            // Automatic cooling first; the table switch and app control go back last.
-            if (_state.Original.ContainsKey(Reg.FanTableEnable)) writer.Set(Reg.FanTableEnable, 0, 0x04);
-            foreach (var (address, value) in _state.Original.OrderBy(o => o.Key == Reg.ApOem ? 2 : o.Key == Reg.FanTableEnable ? 1 : 0))
-            {
-                var mask = (byte)allowed.Where(b => b.Address == address).Aggregate(0, (m, b) => m | b.Mask);
-                // The keyboard only takes a brightness when its apply bit (0x10) is set, and the controller may clear that bit.
-                var isKeyboard = address == Reg.KeyboardStatus;
-                writer.Set(address, isKeyboard ? (byte)(value | 0x10) : value, mask, readBack: !isKeyboard);
-            }
-            if (_state.Original.ContainsKey(Reg.KeyboardRed)) writer.Set(Reg.Trigger, 0x20, 0x20, readBack: false);
+            PutBack(new Writer(this, [.. Feature.All.SelectMany(f => f.Writes), AppControl]), _state.Original);
             _state.Original.Clear();
             _curveActive = _wrote = false;
             Save();
         }
     }
 
+    static void PutBack(Writer writer, Dictionary<ushort, byte> values)
+    {
+        // Automatic cooling first; the table switch and app control go back last.
+        if (values.ContainsKey(Reg.FanTableEnable)) writer.Set(Reg.FanTableEnable, 0, 0x04);
+        foreach (var (address, value) in values.OrderBy(o => o.Key == Reg.ApOem ? 2 : o.Key == Reg.FanTableEnable ? 1 : 0))
+        {
+            // The keyboard only takes a brightness when its apply bit (0x10) is set, and the controller may clear that bit.
+            var isKeyboard = address == Reg.KeyboardStatus;
+            writer.Set(address, isKeyboard ? (byte)(value | 0x10) : value, writer.MaskFor(address), readBack: !isKeyboard);
+        }
+        if (values.ContainsKey(Reg.KeyboardRed)) writer.Set(Reg.Trigger, 0x20, 0x20, readBack: false);
+    }
+
     /// <summary>On exit, hands fan control back to the laptop's own automatic mode.</summary>
     public void Release()
     {
+        StopCheck(); // It holds the lock below until it has put its values back.
         lock (_gate)
         {
             if (!_wrote || VendorProcess is not null) return;
@@ -267,10 +272,11 @@ public sealed partial class Controller : IDisposable
         readonly Bits[] _allowed;
         internal Writer(Controller owner, Bits[] allowed) => (_owner, _allowed) = (owner, allowed);
 
+        internal byte MaskFor(ushort address) => (byte)_allowed.Where(b => b.Address == address).Aggregate(0, (m, b) => m | b.Mask);
+
         public void Set(ushort address, byte value, byte mask = 0xFF, bool readBack = true)
         {
-            var permitted = _allowed.Where(b => b.Address == address).Aggregate(0, (m, b) => m | b.Mask);
-            if ((permitted & mask) != mask) throw new InvalidOperationException($"Writing 0x{address:X3} isn't allowed here.");
+            if ((MaskFor(address) & mask) != mask) throw new InvalidOperationException($"Writing 0x{address:X3} isn't allowed here.");
             for (var attempt = 0; attempt < 3; attempt++)
             {
                 var before = _owner.Read(address);

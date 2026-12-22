@@ -167,6 +167,44 @@ Test("one recording confirms every control that changed, and only those", () =>
     ec.Write(Reg.FanMode, 0x50);
     True(c.ConfirmAll(r.Poll()).SequenceEqual([Feature.Boost]), "didn't pick up a later change");
 });
+Test("the automatic check confirms every control and puts everything back", () =>
+{
+    var ec = new SimulatedEc { FixedTemperature = 50 }; ec.Write(Reg.FanMode, 0xA0); ec.Write(Reg.ChargeProfile, 0x08);
+    var before = Reg.Scannable.Where(a => a is not (Reg.Trigger or Reg.KeyboardStatus)).ToDictionary(a => a, ec.Read);
+    var c = Make(ec); c.CheckPauseMs = 1;
+    var results = new List<CheckResult>();
+    c.AutoCheck(results.Add);
+    True(results.Count == Feature.All.Length && results.All(r => r.Works), string.Join("; ", results.Where(r => !r.Works)));
+    True(Feature.All.All(f => c.WhyLocked(f) is null), "something stayed locked");
+    foreach (var (address, value) in before) True(ec.Read(address) == value, $"0x{address:X3} is {ec.Read(address):X2}, was {value:X2}");
+    True(!c.HasOriginals, "left saved values behind");
+});
+Test("the automatic check doesn't confirm what doesn't work", () =>
+{
+    var stalled = new SimulatedEc { FixedTemperature = 50, FanStalled = true }; stalled.Write(Reg.Support2, 0);
+    var c = Make(stalled); c.CheckPauseMs = 0; c.AutoCheck(_ => { });
+    foreach (var f in new[] { Feature.Boost, Feature.Curve, Feature.Keyboard }) True(c.WhyLocked(f) is not null, $"{f} unlocked");
+    True(c.WhyLocked(Feature.ChargeLimit) is null, "one failure stopped the rest");
+    True((stalled.Read(Reg.FanTableEnable) & 4) == 0 && (stalled.Read(Reg.FanMode) & 0x40) == 0, "left a fan test on");
+
+    var ignoring = new SimulatedEc { FixedTemperature = 50, IgnoreWrites = true };
+    var none = Make(ignoring); none.CheckPauseMs = 0; none.AutoCheck(_ => { });
+    True(Feature.All.All(f => none.WhyLocked(f) is not null), "confirmed a write that was ignored");
+
+    vendor = "GCUService";
+    try { Throws(() => c.AutoCheck(_ => { }), "original Control Center is running"); } finally { vendor = null; }
+});
+Test("closing the app during the automatic check puts everything back", () =>
+{
+    var ec = new SimulatedEc { FixedTemperature = 50, FanStalled = true }; var c = Make(ec); c.CheckPauseMs = 20;
+    var running = Task.Run(() => c.AutoCheck(_ => { }));
+    while ((ec.Read(Reg.FanTableEnable) & 4) == 0) { True(!running.IsCompleted, "finished too soon"); Thread.Sleep(5); }
+    c.Release();
+    try { running.Wait(5000); } catch (AggregateException e) when (e.InnerException is OperationCanceledException) { }
+    True(running.IsCanceled || running.IsFaulted, "wasn't stopped");
+    True((ec.Read(Reg.FanTableEnable) & 4) == 0 && ec.Read(Reg.CpuTable) == 0 && (ec.Read(Reg.ApOem) & 1) == 0, "left the test curve on");
+    True(c.WhyLocked(Feature.Curve) is not null, "confirmed an unfinished check");
+});
 Test("diagnostics find a stalled fan and a hot CPU", () =>
 {
     var ec = new SimulatedEc { FixedTemperature = 70 }; var c = Make(ec);

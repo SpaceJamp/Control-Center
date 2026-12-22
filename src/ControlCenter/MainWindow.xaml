@@ -167,16 +167,17 @@
               <DataGridTextColumn Header="Detail" Binding="{Binding Detail}" Width="*"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
             </DataGrid.Columns></DataGrid></DockPanel></TabItem>
           <TabItem Header="Confirm controls"><DockPanel Margin="8">
-            <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Text="Press Start and wait until it says Ready. Then make each change below in the original Control Center or with the laptop's own keys, in any order. Each control unlocks when its own registers move. Recording only reads."/>
+            <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Text="Check automatically changes each control for a moment, sees whether it works, and puts the old value back. It can take up to two minutes, the fans will get loud, and the lights may change. Close the original Control Center first. Record instead only watches while you make the changes yourself."/>
             <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-              <Button x:Name="RecordButton" Style="{StaticResource Go}" Content="Start" Click="Record"/>
+              <Button x:Name="CheckButton" Style="{StaticResource Go}" Content="Check automatically" Click="AutoCheck"/>
+              <Button x:Name="RecordButton" Style="{StaticResource Go}" Content="Record instead" Click="Record"/>
               <Button Style="{StaticResource Go}" Content="Save report..." Click="SaveReport"/>
               <Button x:Name="FakeButton" Style="{StaticResource Go}" Content="Demo: make the changes" Click="FakeChanges" IsEnabled="False"/>
             </WrapPanel>
-            <TextBlock x:Name="RecordStatus" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8" Text="Not recording." AutomationProperties.LiveSetting="Polite"/>
+            <TextBlock x:Name="RecordStatus" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8" Text="Ready to check." AutomationProperties.LiveSetting="Polite"/>
             <DataGrid x:Name="Controls" DockPanel.Dock="Top" AutoGenerateColumns="False" IsReadOnly="True" Margin="0,0,0,12" MaxHeight="340" AutomationProperties.Name="Controls to confirm"><DataGrid.Columns>
-              <DataGridTextColumn Header="Control" Binding="{Binding Name}" Width="170"/><DataGridTextColumn Header="Change to make" Binding="{Binding Change}" Width="*"/>
-              <DataGridTextColumn Header="Result" Binding="{Binding Result}" Width="150"/>
+              <DataGridTextColumn Header="Control" Binding="{Binding Name}" Width="170"/><DataGridTextColumn Header="To record it yourself" Binding="{Binding Change}" Width="*"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
+              <DataGridTextColumn Header="Result" Binding="{Binding Result}" Width="*"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
             </DataGrid.Columns></DataGrid>
             <DataGrid x:Name="Changes" AutoGenerateColumns="False" IsReadOnly="True" AutomationProperties.Name="Recorded changes"><DataGrid.Columns>
               <DataGridTextColumn Header="Time" Binding="{Binding Time, StringFormat=HH:mm:ss}" Width="80"/><DataGridTextColumn Header="Register" Binding="{Binding Register}" Width="80"/>

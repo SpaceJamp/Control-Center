@@ -19,7 +19,7 @@ public partial class MainWindow : Window
     readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     IteKeyboard? _keyboard;
     CancellationTokenSource? _recording;
-    bool _sampling, _readingRegisters;
+    bool _sampling, _readingRegisters, _checking;
 
     public MainWindow(Controller controller)
     {
@@ -285,6 +285,37 @@ public partial class MainWindow : Window
 
     void Restore(object sender, RoutedEventArgs e) => Change("Original values restored.", _controller.RestoreOriginals);
 
+    async void AutoCheck(object sender, RoutedEventArgs e)
+    {
+        if (_checking) { _controller.StopCheck(); return; }
+        _checking = true;
+        CheckButton.Content = "Stop";
+        RecordButton.IsEnabled = false;
+        RecordStatus.Text = "Checking. Every value is put back as it goes...";
+        var results = new List<CheckResult>();
+        var error = await Task.Run(() =>
+        {
+            try
+            {
+                _controller.AutoCheck(result => Dispatcher.BeginInvoke(() =>
+                {
+                    results.Add(result);
+                    if (Controls.ItemsSource is List<ControlRow> rows)
+                        Controls.ItemsSource = rows.Select(r => r.Name == result.Feature.Title ? r with { Result = result.Detail } : r).ToList();
+                }));
+                return null;
+            }
+            catch (OperationCanceledException) { return "Stopped. The old values are back."; }
+            catch (InvalidOperationException problem) { return problem.Message; }
+            catch (Exception problem) { return $"The check failed and a value may not be back to normal. Use Health > Restore original values. {problem.Message}"; }
+        });
+        _checking = false;
+        CheckButton.Content = "Check automatically";
+        RecordButton.IsEnabled = true;
+        RecordStatus.Text = error ?? $"Done. {results.Count(r => r.Works)} of {results.Count} controls confirmed, and the old values are back. You can save the report now.";
+        await RefreshLocks();
+    }
+
     sealed record ControlRow(string Name, string Change, string Result);
 
     async Task RefreshControls()
@@ -297,7 +328,7 @@ public partial class MainWindow : Window
             string gpu;
             try { var (_, hybrid, dgpu) = _controller.GpuState(); gpu = hybrid is null && dgpu is null ? "Confirmed" : "Not yet"; }
             catch (InvalidOperationException) { gpu = "Not on this laptop"; }
-            rows.Add(new("Graphics mode", "Switch between hybrid and dGPU, then press Stop", gpu));
+            rows.Add(new("Graphics mode", "Switch once in the original app or the BIOS (needs a restart)", gpu));
         });
         Controls.ItemsSource = rows;
     }
@@ -310,6 +341,7 @@ public partial class MainWindow : Window
         var shown = new ObservableCollection<Change>();
         Changes.ItemsSource = shown;
         RecordButton.Content = "Stop";
+        CheckButton.IsEnabled = false;
         RecordStatus.Text = "Learning which registers move on their own. Don't change anything yet...";
         var confirmed = new List<Feature>();
         await Try(null, () =>
@@ -335,7 +367,8 @@ public partial class MainWindow : Window
             }
         });
         _recording = null;
-        RecordButton.Content = "Start";
+        RecordButton.Content = "Record instead";
+        CheckButton.IsEnabled = true;
         FakeButton.IsEnabled = false;
         RecordStatus.Text = confirmed.Count == 0 ? "Stopped. Nothing new was confirmed. Save the report to see what changed." : $"Stopped. Newly confirmed: {string.Join(", ", confirmed)}. You can save the report now.";
         await RefreshControls();
