@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <!-- Source Link rejects this repo's SHA-256 commit IDs. -->
+    <EnableSourceLink>false</EnableSourceLink>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+  </PropertyGroup>
+</Project>

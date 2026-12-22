@@ -1,0 +1,238 @@
+using ControlCenter;
+
+// Run with: dotnet run --project tests [path to the vendor's UserFanTables folder]
+var failed = 0;
+void Test(string name, Action body)
+{
+    try { body(); Console.WriteLine($"ok    {name}"); }
+    catch (Exception e) { failed++; Console.WriteLine($"FAIL  {name}: {e.Message}"); }
+}
+void True(bool condition, string what) { if (!condition) throw new Exception(what); }
+void Throws(Action action, string expected)
+{
+    try { action(); } catch (Exception e) { True(e.Message.Contains(expected), $"wrong error: {e.Message}"); return; }
+    throw new Exception($"expected an error containing \"{expected}\"");
+}
+
+var root = Directory.CreateTempSubdirectory("cc-tests").FullName;
+var next = 0;
+string? vendor = null;
+Controller Make(SimulatedEc ec, string? folder = null) => new(ec, folder ?? Path.Combine(root, $"{next++}"), () => vendor);
+Change Flip(ushort address, byte mask) => new(address, 0, mask, DateTime.Now);
+Controller Unlocked(SimulatedEc ec, string? folder = null)
+{
+    var c = Make(ec, folder);
+    foreach (var f in Feature.All) c.Confirm(f, [Flip(f.Proof[0].Address, f.Proof[0].Mask)]);
+    return c;
+}
+
+Test("every control starts locked", () =>
+{
+    var c = Make(new());
+    True(Feature.All.All(f => c.WhyLocked(f) is not null), "something was unlocked");
+    Throws(() => c.Apply(Feature.Boost, w => w.Set(Reg.FanMode, 0x40, 0x40)), "Not confirmed");
+    True(c.Log.Length == 0, "wrote something");
+});
+Test("confirming needs the feature's own bits to change", () =>
+{
+    var c = Make(new());
+    Throws(() => c.Confirm(Feature.Boost, [Flip(Reg.CpuTemp, 0xFF)]), "stays locked");
+    Throws(() => c.Confirm(Feature.Boost, [Flip(Reg.FanMode, 0x10)]), "stays locked");
+    c.Confirm(Feature.Boost, [Flip(Reg.FanMode, 0x40)]);
+    True(c.WhyLocked(Feature.Boost) is null, "still locked");
+    True(c.WhyLocked(Feature.Mode) is not null, "unlocked its neighbour");
+});
+Test("unknown models and unsupported features stay locked", () =>
+{
+    var unknown = new SimulatedEc(); unknown.Write(Reg.ProjectId, 0x77);
+    True(Unlocked(unknown).WhyLocked(Feature.Mode)!.Contains("isn't recognised"), "unknown model unlocked");
+    var noCurve = new SimulatedEc(); noCurve.Write(Reg.Support6, 0);
+    True(Unlocked(noCurve).WhyLocked(Feature.Curve)!.Contains("support"), "unsupported curve unlocked");
+});
+Test("nothing is written while the original app runs", () =>
+{
+    var c = Unlocked(new());
+    vendor = "GCUService";
+    try { Throws(() => c.Apply(Feature.Boost, w => w.Set(Reg.FanMode, 0x40, 0x40)), "original Control Center is running"); Throws(c.RestoreOriginals, "original Control Center is running"); }
+    finally { vendor = null; }
+    True(c.Read(Reg.FanMode) == 0, "wrote anyway");
+});
+Test("a feature can't write another feature's bits", () =>
+{
+    var c = Unlocked(new());
+    Throws(() => c.Apply(Feature.Boost, w => w.Set(Reg.FanMode, 0x10, 0x10)), "isn't allowed");
+    Throws(() => c.Apply(Feature.Boost, w => w.Set(0x782, 1)), "isn't allowed");
+});
+Test("a write the controller ignores is reported", () =>
+{
+    var ec = new SimulatedEc(); var c = Unlocked(ec); ec.IgnoreWrites = true;
+    Throws(() => c.Apply(Feature.Boost, w => w.Set(Reg.FanMode, 0x40, 0x40)), "didn't accept");
+});
+Test("originals survive a restart and are restored exactly", () =>
+{
+    var ec = new SimulatedEc(); var folder = Path.Combine(root, "restore");
+    ec.Write(Reg.ChargeProfile, 0x4F); ec.Write(Reg.CpuTable + 3, 77); ec.Write(Reg.FanTableEnable, 0x05);
+    var before = Reg.Scannable.Where(a => a is not (Reg.CpuTemp or Reg.GpuTemp or Reg.Fan1Duty or Reg.Fan2Duty or Reg.Trigger or (>= 0x464 and <= 0x46D))).ToDictionary(a => a, ec.Read);
+    var c = Unlocked(ec, folder);
+    c.Apply(Feature.ChargeProfile, w => w.Set(Reg.ChargeProfile, 0x20, 0x30));
+    True(ec.Read(Reg.ChargeProfile) == 0x6F, "touched bits outside the mask");
+    c.ApplyFanCurves(FanCurve.Default, FanCurve.Default);
+    c.SetPowerLimits(20, 30);
+    var restarted = Make(ec, folder);
+    True(restarted.HasOriginals, "originals were lost");
+    restarted.RestoreOriginals();
+    foreach (var (address, value) in before) True(ec.Read(address) == value, $"0x{address:X3} is {ec.Read(address):X2}, was {value:X2}");
+});
+Test("restoring the keyboard sends the apply bit", () =>
+{
+    var ec = new SimulatedEc(); ec.Write(Reg.KeyboardStatus, 0x60); var c = Unlocked(ec);
+    c.Apply(Feature.Keyboard, w => w.Set(Reg.KeyboardStatus, 0x30, 0xF2, readBack: false));
+    c.RestoreOriginals();
+    True(ec.Read(Reg.KeyboardStatus) == 0x70, $"wrote {ec.Read(Reg.KeyboardStatus):X2}");
+});
+Test("a damaged settings file locks everything instead of stopping the app", () =>
+{
+    var folder = Path.Combine(root, "damaged");
+    Unlocked(new(), folder);
+    File.WriteAllText(Directory.GetFiles(folder, "*.json").Single(), "{\"Confirmed\": [");
+    True(Feature.All.All(f => Make(new(), folder).WhyLocked(f) is not null), "something stayed unlocked");
+    True(Directory.GetFiles(folder, "*.damaged").Length == 1, "didn't keep the damaged file");
+});
+Test("power limits stay within the controller's defaults", () =>
+{
+    var c = Unlocked(new());
+    Throws(() => c.SetPowerLimits(46, 60), "Use 5-45"); Throws(() => c.SetPowerLimits(30, 61), "Use 5-45"); Throws(() => c.SetPowerLimits(40, 30), "Use 5-45");
+    c.SetPowerLimits(45, 60);
+    var none = new SimulatedEc(); none.Write(Reg.Pl1Default, 0);
+    Throws(() => Unlocked(none).SetPowerLimits(20, 30), "no safe maximum");
+});
+Test("unsafe fan curves are refused", () =>
+{
+    List<FanPoint> P(params int[] v) => [.. v.Chunk(2).Select(x => new FanPoint { Temperature = x[0], Percent = x[1] })];
+    True(FanCurve.Problem(FanCurve.Default) is null, "default refused");
+    foreach (var bad in new[] { P(), P(0, 0), P(10, 50), P(0, 20, 60, 10, 85, 80), P(0, 0, 50, 24, 85, 60), P(0, 0, 70, 30, 85, 59), P(0, 50, 0, 60), P(0, 0, 50, 101) })
+        True(FanCurve.Problem(bad) is not null, "accepted " + string.Join(" ", bad.Select(p => $"{p.Temperature}:{p.Percent}")));
+});
+Test("fan tables have no gaps and end at full speed", () =>
+{
+    foreach (var count in new[] { 1, 9, 12 })
+    {
+        List<FanPoint> curve = count == 9 ? FanCurve.Default : [.. Enumerable.Range(0, count).Select(i => new FanPoint { Temperature = i * 7, Percent = count == 1 ? 60 : 30 + i * 6 })];
+        var t = FanCurve.ToTable(curve);
+        True(t.Length == 48 && t[16] == 0, "bad start");
+        for (var i = 1; i < 16; i++) { True(t[16 + i] == t[i - 1], $"gap at zone {i}"); True(t[i] > t[i - 1], $"zone {i} is empty"); True(t[32 + i] >= t[32 + i - 1], $"slows at zone {i}"); }
+        var hot = Enumerable.Range(0, 16).First(i => t[i] > FanCurve.FullSpeedAt);
+        True(t[32 + hot] == 200 && hot <= 12, "not flat out when hot");
+        True(t[32] >= 1, "wrote a duty of 0");
+    }
+});
+Test("a failed fan table leaves automatic cooling on", () =>
+{
+    var ec = new FailingEc(Reg.GpuTable + 5); var c = new Controller(ec, Path.Combine(root, "failing"), () => null);
+    c.Confirm(Feature.Curve, [Flip(Reg.CpuTable, 0xFF)]);
+    Throws(() => c.ApplyFanCurves(FanCurve.Default, FanCurve.Default), "didn't accept");
+    True((ec.Read(Reg.FanTableEnable) & 4) == 0, "custom table is on");
+});
+Test("leaving hands the fans back", () =>
+{
+    var ec = new SimulatedEc(); var c = Unlocked(ec);
+    c.ApplyFanCurves(FanCurve.Default, FanCurve.Default);
+    True((ec.Read(Reg.FanTableEnable) & 4) != 0 && (ec.Read(Reg.ApOem) & 1) != 0, "curve not applied");
+    True(ec.Read(0xF5C) != 0 && ec.Read(0xF5D) == 0 && ec.Read(0xF5E) == 0 && ec.Read(0xF5F) == 0, "wrote the control registers after the GPU table");
+    Throws(() => c.Apply(Feature.Curve, w => w.Set(0xF5F, 1)), "isn't allowed");
+    c.Release();
+    True((ec.Read(Reg.FanTableEnable) & 4) == 0 && (ec.Read(Reg.ApOem) & 1) == 0, "still in control");
+});
+Test("the recorder sees the change and ignores moving sensors", () =>
+{
+    var ec = new SimulatedEc { FixedTemperature = 50 }; var c = Make(ec); var r = new Recorder(c);
+    r.Baseline(1, 0); ec.FixedTemperature = 60; r.Baseline(1, 0);
+    True(r.Ignored > 0, "ignored nothing");
+    ec.FixedTemperature = 70; ec.Write(Reg.FanMode, 0x10);
+    var found = r.Poll();
+    True(found is [{ Address: Reg.FanMode, Before: 0, After: 0x10 }], $"found {string.Join(", ", found.Select(f => f.Register))}");
+    c.Confirm(Feature.Mode, r.Changes);
+});
+Test("diagnostics find a stalled fan and a hot CPU", () =>
+{
+    var ec = new SimulatedEc { FixedTemperature = 70 }; var c = Make(ec);
+    List<Check> Run() => Diagnostics.Run(c, [.. Enumerable.Range(0, 5).Select(_ => Sample.Read(c))]);
+    True(Run().All(k => k.Result != Result.Fault), "false alarm: " + string.Join("; ", Run().Where(k => k.Result == Result.Fault)));
+    ec.FanStalled = true;
+    True(Run().Any(k => k is { Result: Result.Fault, Name: "Fan 1" }), "missed the stalled fan");
+    ec.FixedTemperature = 97;
+    True(Run().Any(k => k is { Result: Result.Warning, Name: "CPU temperature" }), "missed the hot CPU");
+});
+Test("graphics mode only goes to modes this laptop has used", () =>
+{
+    foreach (var (amd, hybrid, dgpu) in new[] { (true, (byte)0, (byte)1), (false, (byte)4, (byte)2) })
+    {
+        var fw = new SimulatedFirmware(); var folder = Path.Combine(root, $"gpu-{amd}");
+        var original = Enumerable.Range(0, 180).Select(i => (byte)(i * 7)).ToArray(); original[0x62] = hybrid;
+        fw.Write("UniWillVariable", new(original, 7));
+        Controller Start() => new(new SimulatedEc(), folder, () => vendor, fw, amd);
+        Throws(() => Start().SetGpuMode(GpuMode.DGpu), "hasn't been seen");
+        True(fw.Read("UniWillVariable")!.Data.SequenceEqual(original), "wrote while locked");
+        var switched = (byte[])original.Clone(); switched[0x62] = dgpu;
+        fw.Write("UniWillVariable", new(switched, 7));
+        True(Start().GpuState() == (GpuMode.DGpu, null, null), "didn't learn the second mode");
+        var c = Start();
+        c.SetGpuMode(GpuMode.Hybrid);
+        True(fw.Read("UniWillVariable")!.Data.SequenceEqual(original), "changed another byte");
+        c.SetGpuMode(GpuMode.DGpu);
+        True(fw.Read("UniWillVariable")!.Data.SequenceEqual(switched), "didn't switch back");
+        vendor = "GCUService";
+        try { Throws(() => c.SetGpuMode(GpuMode.Hybrid), "original Control Center is running"); } finally { vendor = null; }
+    }
+});
+Test("unfamiliar firmware is never written", () =>
+{
+    void Refused(string expected, Action<SimulatedFirmware> change)
+    {
+        var fw = new SimulatedFirmware(); change(fw);
+        Throws(() => new Controller(new SimulatedEc(), Path.Combine(root, $"{next++}"), () => null, fw, true).SetGpuMode(GpuMode.DGpu), expected);
+    }
+    Refused("no graphics mode", f => f.Variables.Clear());
+    Refused("unfamiliar layout", f => f.Write("UniWillVariable", new(new byte[178], 7)));
+    Refused("unfamiliar layout", f => f.Write("UniWillVariable", new(new byte[180], 3)));
+    Refused("guards", f => f.Write("OemMagicVariable", new(new byte[180], 7)));
+    Refused("isn't one this app knows", f => { var d = new byte[180]; d[0x62] = 9; f.Write("UniWillVariable", new(d, 7)); });
+});
+Test("display profiles rise smoothly and never exceed full brightness", () =>
+{
+    foreach (var profile in DisplayProfile.All)
+        foreach (var channel in profile.Ramp().Chunk(256))
+            True(channel[0] == 0 && channel.Zip(channel.Skip(1)).All(p => p.Second > p.First), profile.Name);
+});
+Test("the startup task survives battery power and odd paths", () =>
+{
+    var xml = System.Xml.Linq.XDocument.Parse(StartWithWindows.TaskXml(@"PC\A & B", @"C:\Program Files\x & y\ControlCenter.exe"));
+    string Value(string name) => xml.Descendants().First(e => e.Name.LocalName == name).Value;
+    True(Value("DisallowStartIfOnBatteries") == "false" && Value("StopIfGoingOnBatteries") == "false" && Value("ExecutionTimeLimit") == "PT0S", "wrong settings");
+    True(Value("Command") == @"C:\Program Files\x & y\ControlCenter.exe" && Value("Arguments") == "--tray", "wrong command");
+    if (Environment.GetEnvironmentVariable("TASK_XML") is { } path) File.WriteAllText(path, StartWithWindows.TaskXml(System.Security.Principal.WindowsIdentity.GetCurrent().Name, @"C:\Program Files\Control Center Native\ControlCenter.exe"));
+});
+if (args.Length > 0) Test("the vendor's fan tables import", () =>
+{
+    int safe = 0, refused = 0;
+    foreach (var file in Directory.GetFiles(args[0], "*.json", SearchOption.AllDirectories))
+    {
+        var cpu = FanCurve.Import(File.ReadAllText(file)).Cpu;
+        True(cpu.Count > 0 && cpu[0].Temperature == 0, file);
+        if (FanCurve.Problem(cpu) is null) { FanCurve.ToTable(cpu); safe++; } else refused++;
+    }
+    Console.WriteLine($"      {safe} usable as they are, {refused} too quiet for this app's limits");
+});
+
+Directory.Delete(root, recursive: true);
+Console.WriteLine(failed == 0 ? "All passed" : $"{failed} failed");
+return failed;
+
+sealed class FailingEc(int bad) : IEc
+{
+    readonly SimulatedEc _inner = new();
+    public string Name => "failing";
+    public byte Read(ushort address) => _inner.Read(address);
+    public void Write(ushort address, byte value) { if (address != bad) _inner.Write(address, value); }
+    public void Dispose() { }
+}
