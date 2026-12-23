@@ -71,6 +71,7 @@ public partial class MainWindow : Window
             BatteryNow.Text = $"Battery: {battery}";
             TempChart.Show([.. _history.Select(h => new double[] { h.CpuTemp, h.GpuTemp })]);
             FanChart.Show([.. _history.Select(h => new double[] { h.Fan1Rpm, h.Fan2Rpm })]);
+            if ((s.Mode & 0x40) == 0) { _cpuSeen.Add((s.CpuTemp, s.Fan1Percent)); _gpuSeen.Add((s.GpuTemp, s.Fan2Percent)); } // Boost isn't part of the curve.
             ShowFanNow();
             BannerText.Text = _controller.IsDemo ? "Demo mode: the laptop's driver wasn't found, so every reading here is simulated."
                 : vendor is not null ? $"The original Control Center is running ({vendor}). This app won't change anything until it's closed." : "";
@@ -88,7 +89,8 @@ public partial class MainWindow : Window
         {
             var reasons = _features.Select(f => _controller.WhyLocked(f.Feature)).ToArray();
             int? cap1 = _controller.PowerCap(Reg.Pl1Default), cap2 = _controller.PowerCap(Reg.Pl2Default);
-            var (curves, learned) = (_controller.CurveActive, _controller.Learned);
+            var (curves, learned, learnStatus) = (_controller.CurveActive, _controller.Learned, _controller.LearnStatus);
+            var (fast, heat) = (_controller.FastFans, _controller.HeatCause);
             byte pl1 = _controller.Read(Reg.Pl1), pl2 = _controller.Read(Reg.Pl2);
             Dispatcher.Invoke(() =>
             {
@@ -100,7 +102,10 @@ public partial class MainWindow : Window
                 }
                 PowerInfo.Text = cap1 is null || cap2 is null ? "The controller doesn't report a safe maximum." : $"Now {Watts(pl1)} sustained, {Watts(pl2)} short-term. The most allowed is {cap1} W and {cap2} W.";
                 if (Pl1Box.Text == "") (Pl1Box.Text, Pl2Box.Text) = ($"{(pl1 > 0 ? pl1 : cap1)}", $"{(pl2 > 0 ? pl2 : cap2)}");
-                ShowFanControl(curves, learned);
+                ShowFanControl(curves, learned, learnStatus);
+                FastFansBox.IsChecked = fast;
+                HeatNow.Text = $"The {heat} heated up suddenly, so the fans are at full speed.";
+                HeatNow.Visibility = heat is null ? Visibility.Collapsed : Visibility.Visible;
                 RestoreButton.IsEnabled = _controller.HasOriginals;
             });
         });
@@ -178,7 +183,8 @@ public partial class MainWindow : Window
     static byte TagOf(object sender) => byte.Parse((string)((FrameworkElement)sender).Tag);
 
     void SetMode(object sender, RoutedEventArgs e) { var v = TagOf(sender); Change("Performance mode changed.", () => _controller.Apply(Feature.Mode, w => w.Set(Reg.FanMode, v, 0xB0))); }
-    void SetBoost(object sender, RoutedEventArgs e) { var v = TagOf(sender); Change(v == 0 ? "Fan boost is off." : "Fans are at full speed.", () => _controller.Apply(Feature.Boost, w => w.Set(Reg.FanMode, v, 0x40))); }
+    void SetBoost(object sender, RoutedEventArgs e) { var v = TagOf(sender); Change(v == 0 ? "Fan boost is off." : "Fans are at full speed.", () => _controller.SetFanBoost(v != 0)); }
+    void SetFastFans(object sender, RoutedEventArgs e) { var on = FastFansBox.IsChecked == true; Change(on ? "The fans will answer sudden heat at once." : "The fans will speed up gradually.", () => _controller.FastFans = on); }
     void SetProfile(object sender, RoutedEventArgs e) { var v = TagOf(sender); Change("Charging profile changed.", () => _controller.Apply(Feature.ChargeProfile, w => w.Set(Reg.ChargeProfile, v, 0x30))); }
     void SetLimit(object sender, RoutedEventArgs e) { var v = (byte)LimitSlider.Value; Change($"Charging will stop at {v}%.", () => _controller.Apply(Feature.ChargeLimit, w => w.Set(Reg.ChargeLimit, v, 0x7F))); }
 
@@ -213,7 +219,7 @@ public partial class MainWindow : Window
         Status.Text = "Checking...";
         Sample[] history = [.. _history];
         List<Check> checks = [];
-        if (!await Try(null, () => checks = Diagnostics.Run(_controller, history))) return;
+        if (!await Try(null, () => checks = Diagnostics.Run(_controller, history, _lighting.KeyboardStatus()))) return;
         Checks.ItemsSource = checks.OrderByDescending(c => c.Result);
         int faults = checks.Count(c => c.Result == Result.Fault), warnings = checks.Count(c => c.Result == Result.Warning);
         Status.Text = $"{faults} {(faults == 1 ? "fault" : "faults")}, {warnings} {(warnings == 1 ? "warning" : "warnings")}.";
@@ -225,7 +231,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         Sample[] history = [.. _history];
         Change[] changes = [.. _allChanges];
-        await Try($"Report saved to {dialog.FileName}", () => File.WriteAllText(dialog.FileName, Diagnostics.Report(_controller, history, changes)));
+        await Try($"Report saved to {dialog.FileName}", () => File.WriteAllText(dialog.FileName, Diagnostics.Report(_controller, history, changes, _lighting.KeyboardStatus())));
     }
 
     void Restore(object sender, RoutedEventArgs e) => Change("Original values restored.", () => { _controller.RestoreOriginals(); _lighting.ForgetLightbar(); });
@@ -237,39 +243,51 @@ public partial class MainWindow : Window
         CheckButton.Content = "Stop";
         RecordButton.IsEnabled = false;
         RecordStatus.Text = "Checking. Every value is put back as it goes...";
-        var results = new List<CheckResult>();
+        int works = 0, tried = 0;
+        void Show(string name, bool ok, string detail)
+        {
+            if (Controls.ItemsSource is not List<ControlRow> rows || !rows.Any(r => r.Name == name)) return; // Hidden, because this laptop doesn't have it.
+            tried++;
+            if (ok) works++;
+            Controls.ItemsSource = rows.Select(r => r.Name == name ? r with { Result = detail } : r).ToList();
+        }
         var error = await Task.Run(() =>
         {
             try
             {
-                _controller.AutoCheck(result => Dispatcher.BeginInvoke(() =>
-                {
-                    results.Add(result);
-                    if (Controls.ItemsSource is List<ControlRow> rows)
-                        Controls.ItemsSource = rows.Select(r => r.Name == result.Feature.Title ? r with { Result = result.Detail } : r).ToList();
-                }));
+                _controller.AutoCheck(result => Dispatcher.BeginInvoke(() => Show(result.Feature.Title, result.Works, result.Detail)));
                 return null;
             }
             catch (OperationCanceledException) { return "Stopped. The old values are back."; }
             catch (InvalidOperationException problem) { return problem.Message; }
             catch (Exception problem) { return $"The check failed and a value may not be back to normal. Use Health > Restore original values. {problem.Message}"; }
         });
+        if (error is null && await Task.Run(_lighting.CheckKeyboard) is { } keyboard)
+        {
+            Show(UsbKeyboard, keyboard.Works, keyboard.Detail);
+            _controller.Note($"Automatic check, {UsbKeyboard}: {keyboard.Detail}");
+        }
         _checking = false;
         CheckButton.Content = "Check automatically";
         RecordButton.IsEnabled = true;
-        RecordStatus.Text = error ?? $"Done. {results.Count(r => r.Works)} of {results.Count} controls confirmed, and the old values are back. You can save the report now.";
+        RecordStatus.Text = error ?? $"Done. {works} of {tried} controls confirmed, and the old values are back. You can save the report now.";
         await RefreshLocks();
     }
 
     sealed record ControlRow(string Name, string Change, string Result);
 
+    const string UsbKeyboard = "RGB keyboard";
+
     async Task RefreshControls()
     {
+        if (_checking) return; // The results are being filled in.
         List<ControlRow> rows = [];
         await Try(null, () =>
         {
-            foreach (var f in Feature.All)
-                rows.Add(new(f.Title, char.ToUpper(f.HowToConfirm[0]) + f.HowToConfirm[1..], _controller.WhyLocked(f) is null ? "Confirmed" : _controller.IsSupported(f) ? "Not yet" : "Not on this laptop"));
+            var keyboard = _lighting.KeyboardStatus();
+            foreach (var f in Feature.All.Where(f => keyboard is null || f != Feature.Keyboard || _controller.IsSupported(f)))
+                rows.Add(new(f.Title, char.ToUpper(f.HowToConfirm[0]) + f.HowToConfirm[1..], _controller.WhyLocked(f) is null ? (f == Feature.Lightbar && _lighting.LightbarStatus is { } now ? $"Confirmed. {now}" : "Confirmed") : _controller.IsSupported(f) ? "Not yet" : "Not on this laptop"));
+            if (keyboard is not null) rows.Add(new(UsbKeyboard, "Change the keyboard on the Lighting page", keyboard));
             string gpu;
             try { var (_, hybrid, dgpu) = _controller.GpuState(); gpu = hybrid is null && dgpu is null ? "Confirmed" : "Not yet"; }
             catch (InvalidOperationException) { gpu = "Not on this laptop"; }

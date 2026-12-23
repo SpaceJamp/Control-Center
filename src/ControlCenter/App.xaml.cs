@@ -56,7 +56,7 @@ public partial class App : Application
             Restore(_controller.ReapplyPerformance, error => _tray.ShowBalloonTip(5000, "Control Center", $"Your fan curves or power limits couldn't be put back. {error}", Forms.ToolTipIcon.Warning), () => window.RefreshLocks());
         }
         RestoreSettings();
-        Learn(window);
+        WatchFans(window);
         SystemEvents.PowerModeChanged += (_, change) => { if (change.Mode == PowerModes.Resume) RestoreSettings(); };
         if (_controller.IsDemo) return;
         Task.Run(Updater.CleanUp);
@@ -69,15 +69,19 @@ public partial class App : Application
         return new(stream, Forms.SystemInformation.SmallIconSize);
     }
 
-    /// <summary>Runs in the tray too, so learning auto keeps learning.</summary>
-    void Learn(MainWindow window) => Task.Run(async () =>
+    /// <summary>Runs in the tray too, so the fans answer sudden heat and learning auto keeps learning.</summary>
+    void WatchFans(MainWindow window) => Task.Run(async () =>
     {
-        while (true)
+        var status = ("", (string?)null);
+        for (var second = 0; ; second++)
         {
-            await Task.Delay(2000);
-            var changed = true;
-            try { changed = _controller!.Learn(); }
-            catch (Exception) { } // The Performance page shows who controls the fans now.
+            await Task.Delay(1000);
+            var changed = false;
+            try { _controller!.RespondToHeat(); }
+            catch (Exception) { } // Tried again a second later.
+            try { if (second % 2 == 1) changed = _controller!.Learn(); }
+            catch (Exception) { changed = true; } // The Performance page shows who controls the fans now.
+            if ((_controller!.LearnStatus, _controller.HeatCause) is var now && now != status) (status, changed) = (now, true);
             if (changed) _ = Dispatcher.BeginInvoke(() => window.RefreshLocks());
         }
     });

@@ -76,12 +76,13 @@ public static class Diagnostics
         if (!c.CurveActive || c.SavedFans is not { } fans) return "Automatic";
         static string Curve(List<FanPoint> points) => string.Join(", ", points.Select(p => $"{p.Temperature} °C {p.Percent}%"));
         var (learned, on) = c.Learned;
-        return $"{(on ? $"Learning auto, aiming for {learned!.Target} °C, {learned.Changes} changes so far" : "Your custom curves")}. Gap {fans.Gap} °C. CPU fan: {Curve(fans.Cpu)}. GPU fan: {Curve(fans.Gpu)}.";
+        return $"{(on ? $"Learning auto, aiming for {learned!.Target} °C, {learned.Changes} changes so far. Last minute: {c.LearnStatus}" : "Your custom curves")}. Gap {fans.Gap} °C. CPU fan: {Curve(fans.Cpu)}. GPU fan: {Curve(fans.Gpu)}.";
     }
 
     const int FaultSamples = 5;
 
-    public static List<Check> Run(Controller c, IReadOnlyList<Sample> history)
+    /// <param name="usbKeyboard">What is known about the RGB keyboard, or null when there is none.</param>
+    public static List<Check> Run(Controller c, IReadOnlyList<Sample> history, string? usbKeyboard = null)
     {
         var checks = new List<Check>();
         void Add(Result result, string name, string detail) => checks.Add(new(result, name, detail));
@@ -132,28 +133,31 @@ public static class Diagnostics
         byte s1 = c.Read(Reg.Support1), s2 = c.Read(Reg.Support2), s6 = c.Read(Reg.Support6);
         Add(Result.Info, "Reported features", string.Join(", ", new[]
         {
-            (s1 & 0x40) != 0 ? "lightbar" : null, (s1 & 0x80) != 0 ? "fan boost" : null, (s2 & 0x04) != 0 ? "RGB keyboard" : null,
+            (s1 & 0x40) != 0 ? "lightbar" : null, (s1 & 0x80) != 0 ? "fan boost" : null, (s2 & 0x04) != 0 ? "single-colour keyboard" : null,
             (s6 & 0x08) != 0 ? "charging profiles" : null, (s6 & 0x40) != 0 ? "custom fan curves" : null,
         }.Where(f => f is not null).DefaultIfEmpty("none")) + $"  (raw {s1:X2} {s2:X2} {s6:X2})");
-        foreach (var feature in Feature.All)
+        foreach (var feature in Feature.All.Where(f => usbKeyboard is null || f != Feature.Keyboard || c.IsSupported(f)))
             Add(Result.Info, $"Control: {feature.Title}", c.WhyLocked(feature) ?? "Unlocked");
+        if (usbKeyboard is not null) Add(Result.Info, "Control: RGB keyboard", usbKeyboard);
         try
         {
             var (mode, hybrid, dgpu) = c.GpuState();
             Add(Result.Info, "Control: Graphics mode", $"Set to {mode?.ToString() ?? "an unknown mode"}. Hybrid: {hybrid ?? "Unlocked"} dGPU: {dgpu ?? "Unlocked"}");
         }
         catch (Exception e) { Add(Result.Info, "Control: Graphics mode", e.Message); }
+        try { Add(Result.Info, "Lights saved in the firmware", c.FirmwareLights()); }
+        catch (Exception e) { Add(Result.Info, "Lights saved in the firmware", e.Message); }
         Add(Result.Info, "Battery", Battery.Describe());
         return checks;
     }
 
     /// <summary>Only named registers are listed, because unnamed ones could hold a serial number.</summary>
-    public static string Report(Controller c, IReadOnlyList<Sample> history, IEnumerable<Change> changes)
+    public static string Report(Controller c, IReadOnlyList<Sample> history, IEnumerable<Change> changes, string? usbKeyboard = null)
     {
         var text = new StringBuilder();
         text.AppendLine($"Control Center diagnostics, {DateTime.Now:yyyy-MM-dd HH:mm:ss}, app {typeof(Diagnostics).Assembly.GetName().Version?.ToString(3)}, Windows {Environment.OSVersion.Version}");
         text.AppendLine().AppendLine("CHECKS");
-        foreach (var check in Run(c, history)) text.AppendLine($"[{check.Result}] {check.Name}: {check.Detail}");
+        foreach (var check in Run(c, history, usbKeyboard)) text.AppendLine($"[{check.Result}] {check.Name}: {check.Detail}");
         text.AppendLine().AppendLine("REGISTERS");
         foreach (var address in Reg.Scannable.Where(a => Reg.NameOf(a) != "")) text.AppendLine($"0x{address:X3} {c.Read(address):X2} {Reg.NameOf(address)}");
         text.AppendLine().AppendLine("RECORDED CHANGES");

@@ -22,7 +22,7 @@ public sealed record Feature(string Id, string Title, string HowToConfirm, Bits[
         ChargeLimit = New("limit", "Charge limit", "change the battery charge limit", [new(Reg.ChargeLimit, 0x7F)]),
         Lightbar = New("lightbar", "Lightbar", "change the lightbar colour or turn it off",
             [new(Reg.LightbarControl, 0x84), new(Reg.LightbarRed, 0xFF), new(Reg.LightbarGreen, 0xFF), new(Reg.LightbarBlue, 0xFF)]),
-        Keyboard = new("keyboard", "Keyboard colour", "change the keyboard colour",
+        Keyboard = new("keyboard", "Single-colour keyboard", "change the keyboard colour",
             [new(Reg.KeyboardRed, 0xFF), new(Reg.KeyboardGreen, 0xFF), new(Reg.KeyboardBlue, 0xFF), new(Reg.KeyboardStatus, 0xF2), new(Reg.Trigger, 0x20)],
             [new(Reg.KeyboardRed, 0xFF), new(Reg.KeyboardGreen, 0xFF), new(Reg.KeyboardBlue, 0xFF)], new(Reg.Support2, 0x04));
 
@@ -48,6 +48,7 @@ public sealed partial class Controller : IDisposable
         public int[]? PowerLimits { get; set; }
         public LearnedFans? Learned { get; set; }
         public bool Learning { get; set; }
+        public bool FastFans { get; set; } = true;
     }
 
     static readonly string[] VendorProcesses = ["GCUService", "GCUBridge", "SystrayComponent", "GamingCenter3_Cross", "ControlCenterU", "GamingCenterU"];
@@ -235,7 +236,7 @@ public sealed partial class Controller : IDisposable
             PutBack(new Writer(this, [.. Feature.All.SelectMany(f => f.Writes), AppControl]), _state.Original);
             _state.Original.Clear();
             (_state.Fans, _state.PowerLimits, _state.Learning) = (null, null, false);
-            _curveActive = _wrote = false;
+            _curveActive = _wrote = _heatBoost = false;
             Save();
         }
     }
@@ -262,8 +263,9 @@ public sealed partial class Controller : IDisposable
             if (!_wrote || VendorProcess is not null) return;
             var writer = new Writer(this, [.. Feature.Curve.Writes, AppControl]);
             if (_curveActive) writer.Set(Reg.FanTableEnable, 0, 0x04);
+            if (_heatBoost) writer.Set(Reg.FanMode, 0, 0x40);
             writer.Set(AppControl.Address, 0, AppControl.Mask);
-            _wrote = _curveActive = false;
+            _wrote = _curveActive = _heatBoost = false;
         }
     }
 
@@ -280,6 +282,9 @@ public sealed partial class Controller : IDisposable
         File.WriteAllText(temporary, JsonSerializer.Serialize(_state));
         File.Move(temporary, _statePath, overwrite: true);
     }
+
+    /// <summary>Adds a line to the write log for hardware that isn't behind the controller.</summary>
+    public void Note(string text) => AddLog(text);
 
     void AddLog(string text)
     {

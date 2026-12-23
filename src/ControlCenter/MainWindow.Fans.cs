@@ -10,6 +10,9 @@ public partial class MainWindow
     List<FanPoint> _cpuCurve = FanCurve.Default, _gpuCurve = FanCurve.Default;
     bool _showingFans;
     FanProfile? _shownLearned;
+    // Where the fans have been since the current mode took over.
+    readonly HashSet<(int Temperature, int Percent)> _cpuSeen = [], _gpuSeen = [];
+    (bool Curves, bool Learning)? _fanMode;
 
     void SetUpFans()
     {
@@ -52,7 +55,7 @@ public partial class MainWindow
     void DrawFans()
     {
         var gpu = GpuFan.IsChecked == true;
-        FanGraph.Show(gpu ? 1 : 0, gpu ? _gpuCurve : _cpuCurve, gpu ? _cpuCurve : _gpuCurve);
+        FanGraph.Show(gpu ? 1 : 0, gpu ? _gpuCurve : _cpuCurve, gpu ? _cpuCurve : _gpuCurve, _fanMode is { Curves: true }, _shownLearned is null ? null : FanLearner.Start.Cpu);
         ShowFanNow();
         var point = FanGraph.Points[FanGraph.Selected];
         (PointTemperature.Text, PointSpeed.Text) = ($"{point.Temperature}", $"{point.Percent}");
@@ -68,7 +71,7 @@ public partial class MainWindow
     {
         if (_history.Count == 0) return;
         var now = _history[^1];
-        if (GpuFan.IsChecked == true) FanGraph.ShowNow(now.GpuTemp, now.Fan2Percent); else FanGraph.ShowNow(now.CpuTemp, now.Fan1Percent);
+        if (GpuFan.IsChecked == true) FanGraph.ShowNow(now.GpuTemp, now.Fan2Percent, _gpuSeen); else FanGraph.ShowNow(now.CpuTemp, now.Fan1Percent, _cpuSeen);
     }
 
     void TypePoint()
@@ -81,10 +84,11 @@ public partial class MainWindow
     void AddPoint(object sender, RoutedEventArgs e) => FanGraph.AddPoint();
     void RemovePoint(object sender, RoutedEventArgs e) => FanGraph.RemoveSelected();
 
-    void ShowFanControl(bool curves, (LearnedFans? Fans, bool On) learned)
+    void ShowFanControl(bool curves, (LearnedFans? Fans, bool On) learned, string learnStatus)
     {
-        CurveNow.Text = !curves ? "Now: the laptop controls the fans."
-            : learned.On ? $"Now: learning auto controls the fans. It has adjusted itself {learned.Fans!.Changes} {(learned.Fans.Changes == 1 ? "time" : "times")}, and comes back after a restart or sleep."
+        if (_fanMode != (curves, learned.On)) { _fanMode = (curves, learned.On); _cpuSeen.Clear(); _gpuSeen.Clear(); DrawFans(); }
+        CurveNow.Text = !curves ? "Now: the laptop controls the fans. The dots on the graph show what it does. The faint curve isn't in use."
+            : learned.On ? $"Now: learning auto controls the fans. It has adjusted itself {learned.Fans!.Changes} {(learned.Fans.Changes == 1 ? "time" : "times")}, and comes back after a restart or sleep.\n{learnStatus}\nThe dashed line on the graph is where it started."
             : "Now: your curves control the fans. They come back after a restart or sleep.";
         if (!curves || !learned.On) { _shownLearned = null; return; }
         // Follow what it learns in the graph, unless the user is editing a curve there.

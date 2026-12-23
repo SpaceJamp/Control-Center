@@ -60,7 +60,10 @@
             <StackPanel x:Name="BoostPanel" Orientation="Horizontal">
               <Button Style="{StaticResource Go}" Content="Full speed" Tag="64" Click="SetBoost"/>
               <Button Style="{StaticResource Go}" Content="Off" Tag="0" Click="SetBoost"/>
-            </StackPanel></StackPanel></GroupBox>
+            </StackPanel>
+            <CheckBox x:Name="FastFansBox" Margin="0,8,0,0" Click="SetFastFans" IsEnabled="{Binding IsEnabled, ElementName=BoostPanel}">
+              <TextBlock TextWrapping="Wrap" Text="Go to full speed at once when the CPU or GPU suddenly heats up, until it has cooled down"/></CheckBox>
+            <TextBlock x:Name="HeatNow" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed"/></StackPanel></GroupBox>
           <GroupBox Header="Power limits"><StackPanel>
             <TextBlock x:Name="PowerLock" Style="{StaticResource Lock}"/>
             <StackPanel x:Name="PowerPanel">
@@ -164,6 +167,8 @@
               </StackPanel>
               <StackPanel x:Name="UsbSpeedBox" Margin="0,8,0,0"><TextBlock Text="Speed"/><Slider x:Name="UsbSpeed" Minimum="1" Maximum="10" TickFrequency="1" IsSnapToTickEnabled="True" AutomationProperties.Name="Effect speed"/></StackPanel>
               <StackPanel x:Name="UsbBrightnessBox" Margin="0,8,0,0"><TextBlock Text="Brightness"/><Slider x:Name="UsbBrightness" Maximum="100" SmallChange="2" LargeChange="10" AutomationProperties.Name="Keyboard brightness"/></StackPanel>
+              <Button x:Name="StoreButton" Style="{StaticResource Go}" Content="Save in the keyboard" Click="StoreKeyboard" Margin="0,8,0,0"/>
+              <TextBlock TextWrapping="Wrap" Margin="0,4,0,0" Text="Asks the keyboard to keep this light itself, so it can show before Windows starts. Save again after you change it."/>
             </StackPanel></StackPanel></GroupBox>
           <GroupBox Header="Lightbar"><StackPanel>
             <TextBlock x:Name="LightbarLock" Style="{StaticResource Lock}"/>

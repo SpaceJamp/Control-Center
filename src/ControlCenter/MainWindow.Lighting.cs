@@ -64,6 +64,7 @@ public partial class MainWindow
         Show(UsbDirectionBox, effect?.Direction == true);
         Show(UsbSpeedBox, effect?.Speed == true);
         Show(UsbBrightnessBox, mode != KeyboardLight.Off);
+        StoreButton.IsEnabled = mode != KeyboardLight.Off;
         Show(LightbarColorBox, (string)LightbarMode.SelectedItem == LightbarLight.OneColor);
     }
 
@@ -92,6 +93,7 @@ public partial class MainWindow
             if (lightbar is not null) _lighting.Set(lightbar);
         });
         _applyingLight = false;
+        await RefreshControls();
         if (lightbar is not null) await RefreshLocks(); // Restore original values becomes available.
     }
 
@@ -106,6 +108,12 @@ public partial class MainWindow
         FindButton.Visibility = found is null ? Visibility.Visible : Visibility.Collapsed;
         UsbInfo.Text = found ?? (others.Length == 0 ? "No RGB keyboard was found over USB."
             : $"Found a lighting device this app doesn't support yet ({string.Join(", ", others)}). Save a report from Diagnostics so it can be added.");
+    }
+
+    async void StoreKeyboard(object sender, RoutedEventArgs e)
+    {
+        if (_lightTimer.IsEnabled || _applyingLight) { Status.Text = "The light is still changing. Try again in a moment."; return; }
+        await Try("The keyboard was told to keep this light.", _lighting.StoreInKeyboard);
     }
 
     void FillKeys(object sender, RoutedEventArgs e) => Keys.Fill(UsbColor.Color);
@@ -130,6 +138,7 @@ public partial class MainWindow
         if (LookName() is not { } name) return;
         await Try($"Using \"{name}\".", () => _lighting.UseLook(name));
         ShowLight();
+        await RefreshControls();
         await RefreshLocks();
     }
 

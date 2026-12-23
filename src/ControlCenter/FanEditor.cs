@@ -14,6 +14,9 @@ public sealed class FanEditor : FrameworkElement
     static readonly Brush[] Lines = [Frozen(0xFF, 0x3B, 0x82, 0xF6), Frozen(0xFF, 0xE8, 0x7A, 0x1D)]; // As on the Dashboard: blue CPU, orange GPU.
     List<FanPoint> _points = FanCurve.Default, _other = FanCurve.Default;
     int _fan;
+    List<FanPoint>? _start;
+    IReadOnlyCollection<(int Temperature, int Percent)> _seen = [];
+    bool _inUse;
     (int Temperature, int Percent)? _now;
     bool _dragging;
     List<FanPoint> _grabbed = []; // The curve before the drag, so dragging back undoes what it did to other points.
@@ -29,14 +32,17 @@ public sealed class FanEditor : FrameworkElement
 
     /// <param name="fan">0 for the CPU fan, 1 for the GPU fan.</param>
     /// <param name="other">The other fan's curve, drawn faintly behind.</param>
-    public void Show(int fan, List<FanPoint> points, List<FanPoint> other)
+    /// <param name="inUse">False draws the curve faintly, because something else controls the fans.</param>
+    /// <param name="start">Where learning began, or null.</param>
+    public void Show(int fan, List<FanPoint> points, List<FanPoint> other, bool inUse, List<FanPoint>? start)
     {
-        (_fan, _points, _other) = (fan, points, other);
+        (_fan, _points, _other, _inUse, _start) = (fan, points, other, inUse, start);
         Selected = Math.Clamp(Selected, 0, points.Count - 1);
         InvalidateVisual();
     }
 
-    public void ShowNow(int temperature, int percent) { _now = (temperature, percent); InvalidateVisual(); }
+    /// <param name="seen">Every temperature and speed since the current mode took over.</param>
+    public void ShowNow(int temperature, int percent, IReadOnlyCollection<(int Temperature, int Percent)> seen) { (_now, _seen) = ((temperature, percent), seen); InvalidateVisual(); }
 
     public void MoveSelected(int temperature, int percent) => Edit(FanCurve.Move(_points, Selected, temperature, percent), Selected);
 
@@ -144,10 +150,14 @@ public sealed class FanEditor : FrameworkElement
             var degrees = Text($"{i} °C", Muted); dc.DrawText(degrees, new(Math.Min(X(i) - degrees.Width / 2, ActualWidth - degrees.Width), Y(0) + 6));
         }
 
+        foreach (var (temperature, percent) in _seen) dc.DrawEllipse(Muted, null, new(X(Math.Min(temperature, 100)), Y(Math.Min(percent, 100))), 2, 2);
+        if (_start is not null) Steps(_start, new Pen(Muted, 1.5) { DashStyle = DashStyles.Dash });
         dc.PushOpacity(0.35);
         Steps(_other, new Pen(Lines[1 - _fan], 1.5));
         dc.Pop();
+        if (!_inUse) dc.PushOpacity(0.5);
         Steps(_points, new Pen(Lines[_fan], 2.5));
+        if (!_inUse) dc.Pop();
 
         if (_now is { } now)
         {

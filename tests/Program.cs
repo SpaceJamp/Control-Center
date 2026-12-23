@@ -216,6 +216,35 @@ Test("learning auto settles near its target and stays between Quiet and Cool", (
         True(quiet.Fans.Gpu.Zip(FanLearner.Start.Gpu).All(p => p.First.Percent == p.Second.Percent), "learned from a sleeping GPU");
     }
 });
+Test("learning auto still learns on a laptop whose temperature keeps jumping", () =>
+{
+    var random = new Random(2); var time = DateTime.Now;
+    int Learn(int from, int to, int speed, out FanProfile fans, out string status)
+    {
+        var learner = new FanLearner(); fans = FanLearner.Start; var changes = 0;
+        for (var n = 0; n < FanLearner.WindowLength * 5; n++)
+        {
+            var t = n % 10 == 0 ? 88 : random.Next(from, to + 1); // A spike every 20 seconds.
+            if (learner.Observe(new(time = time.AddSeconds(2), t, 0, 0, 0, speed, speed, 0, 0, 0), fans, 80) is { } better) { fans = better; changes++; }
+        }
+        status = learner.Status;
+        return changes;
+    }
+    True(Learn(56, 70, 50, out var quieter, out var why) == 5 && FanCurve.SpeedAt(quieter.Cpu, 70) == 40, $"didn't get quieter: {why}");
+    True(why.Contains("CPU fan from 70 °C: 42% to 40%") && why.Contains("GPU was asleep"), why);
+    True(Learn(78, 92, 75, out var faster, out why) >= 3 && FanCurve.SpeedAt(faster.Cpu, 80) > 80, $"didn't get faster: {why}");
+    True(Learn(74, 79, 60, out _, out why) == 0 && why.Contains("on target"), why);
+});
+Test("the feature check knows about the USB keyboard", () =>
+{
+    var c = Make(new()); var lights = new Lighting(c);
+    True(lights.KeyboardStatus()!.StartsWith("Found") && lights.CheckKeyboard() is { Works: false }, "confirmed before it was tried");
+    lights.Set(new KeyboardLight("Wave"));
+    True(lights.KeyboardStatus() == "Confirmed over USB. Now: Wave" && lights.CheckKeyboard() is { Works: true } && lights.Current.Keyboard!.Mode == "Wave", "not confirmed, or the light wasn't put back");
+    var noSingle = new SimulatedEc(); noSingle.Write(Reg.Support2, 0);
+    var report = Diagnostics.Report(Make(noSingle), [], [], lights.KeyboardStatus());
+    True(report.Contains("RGB keyboard: Confirmed over USB") && !report.Contains("Single-colour"), "the report is wrong");
+});
 Test("learning auto is remembered, and stops when the user takes over", () =>
 {
     var folder = Path.Combine(root, "learn"); var ec = new SimulatedEc { FixedTemperature = 60 }; var c = Unlocked(ec, folder);
@@ -235,6 +264,49 @@ Test("learning auto is remembered, and stops when the user takes over", () =>
     again.StartLearning(70); True(again.Learned.Fans is { Changes: 2, Target: 70 }, "lost what it learned");
     again.StartLearning(70, startOver: true); True(again.Learned.Fans!.Changes == 0, "didn't start over");
     again.AutomaticFans(); True(!again.Learned.On && !again.CurveActive, "still on");
+});
+Test("fans go to full speed at once on sudden heat, and only then", () =>
+{
+    DateTime start = DateTime.Now, now = start;
+    var ec = new SimulatedEc { FixedTemperature = 50 }; // The simulated GPU is 8 °C cooler.
+    var c = Unlocked(ec);
+    bool Boosting() => (ec.Read(Reg.FanMode) & 0x40) != 0;
+    void Seconds(Controller on, int count, int temperature) { ec.FixedTemperature = temperature; for (var i = 0; i < count; i++) on.RespondToHeat(now += TimeSpan.FromSeconds(1)); }
+
+    Seconds(c, 10, 50); Seconds(c, 2, 85); Seconds(c, 10, 50);
+    True(!Boosting(), "answered a two-second spike");
+    for (var t = 50; t < 90; t++) Seconds(c, 3, t);
+    True(!Boosting(), "answered slow warming");
+    for (var i = 0; i < 240; i++) { if (i % 7 < 3) now += TimeSpan.FromSeconds(1); Seconds(c, 1, 58 + (int)(14 * Math.Sin((now - start).TotalSeconds / 9))); } // Some readings come late.
+    True(!Boosting(), "answered an ordinary swing");
+    Seconds(c, 20, 50); Seconds(c, 3, 75);
+    True(Boosting() && c.HeatCause == "CPU", "ignored sudden heat");
+    Seconds(c, 60, 80); True(Boosting(), "stopped while it was still hot");
+    Seconds(c, 5, 60); Seconds(c, 2, 70); Seconds(c, 9, 60); True(Boosting(), "stopped too soon");
+    Seconds(c, 1, 60); True(!Boosting() && c.HeatCause is null, "didn't stop once it was cool");
+
+    Seconds(c, 10, 50); Seconds(c, 3, 80); c.SetFanBoost(false); Seconds(c, 30, 80);
+    True(!Boosting(), "overruled the user turning it off");
+    Seconds(c, 20, 50); Seconds(c, 3, 80); c.SetFanBoost(true); Seconds(c, 30, 50);
+    True(Boosting(), "turned off the user's own fan boost");
+    c.SetFanBoost(false);
+
+    Seconds(c, 20, 50); ec.IgnoreWrites = true;
+    try { Seconds(c, 3, 80); True(false, "hid a failed write"); } catch (EcException) { }
+    ec.IgnoreWrites = false; Seconds(c, 1, 80);
+    True(Boosting(), "didn't try again after a failed write");
+    c.Release(); True(!Boosting(), "left the fans at full speed on exit");
+
+    Seconds(c, 20, 50); c.FastFans = false; Seconds(c, 10, 80);
+    True(!Boosting(), "ran while turned off");
+    var locked = Make(ec); Seconds(locked, 10, 50); Seconds(locked, 10, 80);
+    True(!Boosting(), "used fan boost before it was confirmed");
+    var sleeping = Unlocked(ec); Seconds(sleeping, 10, 50); now += TimeSpan.FromHours(1); Seconds(sleeping, 10, 80);
+    True(!Boosting(), "took waking up for sudden heat");
+
+    var heat = new SuddenHeat(); string? cause = null;
+    for (var i = 0; i < 20; i++) cause = heat.Observe(now += TimeSpan.FromSeconds(1), 60, i < 8 ? 0 : i < 14 ? 50 : 66);
+    True(cause == "GPU", "ignored the GPU");
 });
 Test("a failed fan table leaves automatic cooling on", () =>
 {
@@ -322,6 +394,9 @@ Test("keyboard commands follow the ITE protocol", () =>
     Same(IteKeyboard.Command(new("One colour", Brightness: 100)), 8, 2, 0x33, 0, 50);
     Same(IteKeyboard.Command(new("Wave", Speed: 10, Direction: 2)), 8, 2, 3, 0, 25, 0, 2); // 0 is the fastest speed.
     Same(IteKeyboard.Command(new("React to typing", Speed: 1, EffectColor: 5)), 8, 2, 4, 9, 25, 5, 1);
+    Same(IteKeyboard.Command(new("One colour", Brightness: 100), store: true), 8, 2, 0x33, 0, 50, 0, 0, 1);
+    Same(IteKeyboard.Command(new("Wave", Speed: 10, Direction: 2), store: true), 8, 2, 3, 0, 25, 0, 2, 1);
+    Throws(() => IteKeyboard.Command(new("Off"), store: true), "Choose a light");
     True(IteKeyboard.Effects.All(e => IteKeyboard.Command(new(e.Name)) is [8, 2, _, <= 10, <= 50, <= 8, <= 4]), "an effect is out of range");
     var keys = new int[126]; keys[21] = 0x112233; // Row 1, first column.
     var row = IteKeyboard.Row(new("Paint keys", Keys: keys), 1, 65);

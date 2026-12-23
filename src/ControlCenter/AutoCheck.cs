@@ -22,6 +22,7 @@ public sealed partial class Controller
             AddLog("Automatic check started");
             try
             {
+                if (_heatBoost) SetFanBoost(false); // Fans already at full speed would spoil the fan tests.
                 // Fan boost goes last, so its noise doesn't upset the fan curve test.
                 foreach (var feature in Feature.All.OrderBy(f => f == Feature.Boost))
                 {

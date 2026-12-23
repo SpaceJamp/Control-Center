@@ -89,9 +89,10 @@ public sealed class IteKeyboard : IDisposable
         return null;
     }
 
-    public void Set(KeyboardLight light)
+    /// <param name="store">Also asks the keyboard to keep the light in its own memory. That memory wears out, so only when the user asks.</param>
+    public void Set(KeyboardLight light, bool store = false)
     {
-        Send(Command(light));
+        Send(Command(light, store));
         if (light.Mode is not (KeyboardLight.OneColor or KeyboardLight.Paint)) return;
         for (byte i = 0; i < Rows; i++)
         {
@@ -100,8 +101,16 @@ public sealed class IteKeyboard : IDisposable
         }
     }
 
-    public static byte[] Command(KeyboardLight light)
+    public static byte[] Command(KeyboardLight light, bool store = false)
     {
+        if (store)
+        {
+            if (light.Mode == KeyboardLight.Off) throw new InvalidOperationException("Choose a light to save first.");
+            var command = new byte[8];
+            Command(light).CopyTo(command, 0);
+            command[7] = 1; // The vendor's NV_SAVE, and "save" in the open-source ite8291r3 driver.
+            return command;
+        }
         var level = (byte)(Math.Clamp(light.Brightness, 0, 100) / 2); // The hardware's range is 0 to 50.
         if (light.Mode == KeyboardLight.Off) return [0x08, 0x01];
         if (light.Mode is KeyboardLight.OneColor or KeyboardLight.Paint) return [0x08, 0x02, 0x33, 0, level];

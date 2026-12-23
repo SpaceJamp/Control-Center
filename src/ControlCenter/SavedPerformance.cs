@@ -43,6 +43,7 @@ public sealed partial class Controller
     }
 
     readonly FanLearner _learner = new();
+    public string LearnStatus => _learner.Status;
 
     /// <summary>What learning auto has learned, and whether it is on.</summary>
     public (LearnedFans? Fans, bool On) Learned { get { lock (_gate) return (_state.Learned, _state.Learning); } }
@@ -68,7 +69,7 @@ public sealed partial class Controller
         {
             if (!_state.Learning || _state.Learned is not { } learned) return false;
             var sample = reading ?? Sample.Read(this);
-            if ((sample.Mode & 0x40) != 0) { _learner.Forget(); return false; }
+            if ((sample.Mode & 0x40) != 0) { _learner.Forget("Paused while fan boost is on."); return false; }
             if (_learner.Observe(sample, learned.Fans, learned.Target) is not { } better || VendorProcess is not null) return false;
             try { ApplyFanCurves(better, learned with { Fans = better, Changes = learned.Changes + 1 }); }
             catch (EcException) { ApplyFanCurves(learned.Fans, learned); throw; } // A failed write leaves the laptop's own cooling on, so try the last good curves.

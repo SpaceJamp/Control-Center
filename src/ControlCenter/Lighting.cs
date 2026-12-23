@@ -53,6 +53,44 @@ public sealed class Lighting : IDisposable
         }
     }
 
+    /// <summary>For the feature check. Null when no supported USB keyboard is connected.</summary>
+    public string? KeyboardStatus()
+    {
+        try { if (FindKeyboard() is null) return null; }
+        catch (Win32Exception error) { return $"Not confirmed: {error.Message}"; }
+        // It is remembered only after the keyboard accepted it.
+        return Current.Keyboard is { } light ? $"Confirmed over USB. Now: {light.Mode}" : "Found over USB. Choose a colour on the Lighting page to try it.";
+    }
+
+    public string? LightbarStatus => Current.Lightbar is { } light ? $"Now: {light.Mode}" : null;
+
+    /// <summary>Shows another colour for a moment, then the saved lighting again. Null when there is no USB keyboard.</summary>
+    public (bool Works, string Detail)? CheckKeyboard()
+    {
+        if (KeyboardStatus() is not { } status) return null;
+        lock (_gate)
+        {
+            if (_state.Current.Keyboard is not { } saved) return (false, status); // The old light can't be read, so it couldn't be put back.
+            try
+            {
+                try { Apply(new KeyboardLight(KeyboardLight.OneColor, saved is { Mode: KeyboardLight.OneColor, Color: 0x00FF00 } ? 0x0000FF : 0x00FF00)); Thread.Sleep(1000); }
+                finally { Apply(saved); }
+                return (true, "Confirmed: the keyboard took a new colour, and yours is back");
+            }
+            catch (Exception error) when (error is Win32Exception or InvalidOperationException) { return (false, $"Not confirmed: {error.Message}"); }
+        }
+    }
+
+    /// <summary>Like Save to BIOS in the original app, but for the keyboard only.</summary>
+    public void StoreInKeyboard()
+    {
+        lock (_gate)
+        {
+            Apply(_state.Current.Keyboard ?? throw new InvalidOperationException("Choose a light first."), store: true);
+            _controller.Note("Asked the keyboard to keep its light");
+        }
+    }
+
     public void Set(KeyboardLight light) { lock (_gate) { Apply(light); _state.Current = _state.Current with { Keyboard = light }; Save(); } }
     public void Set(LightbarLight light) { lock (_gate) { Apply(light); _state.Current = _state.Current with { Lightbar = light }; Save(); } }
 
@@ -96,14 +134,14 @@ public sealed class Lighting : IDisposable
         });
     }
 
-    void Apply(KeyboardLight light)
+    void Apply(KeyboardLight light, bool store = false)
     {
-        if (_controller.IsDemo) { _ = IteKeyboard.Command(light); return; }
+        if (_controller.IsDemo) { _ = IteKeyboard.Command(light, store); return; }
         if (_controller.VendorProcess is { } name) throw new InvalidOperationException($"The original Control Center is running ({name}). Close it first.");
         for (var attempt = 0; ; attempt++)
         {
             _keyboard ??= IteKeyboard.Find() ?? throw new InvalidOperationException("No supported RGB keyboard was found.");
-            try { _keyboard.Set(light); return; }
+            try { _keyboard.Set(light, store); return; }
             catch (Win32Exception) when (attempt == 0) { _keyboard.Dispose(); _keyboard = null; } // Sleep can disconnect it.
         }
     }

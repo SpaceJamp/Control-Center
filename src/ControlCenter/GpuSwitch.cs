@@ -63,6 +63,14 @@ public sealed partial class Controller
         }
     }
 
+    /// <summary>The lights the firmware shows at startup, saved there by the original app. For the report, to learn their format.</summary>
+    public string FirmwareLights()
+    {
+        var data = ReadGpuVariable().Data;
+        // Offsets from the vendor's NVRAM_STRUCT: RGBLightbarMode and its colour, then four 8-byte lighting commands.
+        return $"Lightbar {Convert.ToHexString(data, 9, 4)}, keyboard {Convert.ToHexString(data, 15, 8)} {Convert.ToHexString(data, 23, 8)}, smart lightbar {Convert.ToHexString(data, 31, 8)} {Convert.ToHexString(data, 39, 8)}";
+    }
+
     public void SetGpuMode(GpuMode mode)
     {
         lock (_gate)
